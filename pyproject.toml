@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hubspot-ai-lead-demo"
+version = "0.1.0"
+description = "Demo: qualify inbound leads with Claude and write them to HubSpot"
+requires-python = ">=3.11"
+dependencies = [
+  "anthropic>=2.25,<3",
+  "fastapi>=0.115",
+  "httpx>=0.27,<1",
+  "pydantic>=2.7,<3",
+  "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+hubspot-lead-demo = "hubspot_lead_demo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S107"]
+
+[tool.mypy]
+strict = true
+packages = ["hubspot_lead_demo"]
+mypy_path = "src"
