@@ -81,6 +81,8 @@ The weights and limits are starting values, not tuned on real leads.
 ## Known limits
 
 - Tested against the simulated HubSpot only, until the live checklist in `docs/SETUP.md` is done.
+- If HubSpot takes longer than the 8-second wait to create its own company for a new contact, the
+  demo creates one too, which leaves a duplicate.
 - HubSpot doesn't enforce unique company domains, and search can lag. Two new leads from the same
   company at the same moment can create two companies.
 - If the last step fails after the note is saved, sending the lead again adds a second note.

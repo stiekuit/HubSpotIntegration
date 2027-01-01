@@ -12,7 +12,7 @@ class Settings:
     leads_api_key: str = field(default="", repr=False)
     public_webhook_url: str = ""
     pipeline: str = "default"
-    deal_stage: str = "appointmentscheduled"
+    deal_stage: str = ""  # empty: the first stage of the pipeline
     model: str = "claude-opus-5-6"
 
     @classmethod
@@ -24,6 +24,6 @@ class Settings:
             leads_api_key=env("LEADS_API_KEY", ""),
             public_webhook_url=env("PUBLIC_WEBHOOK_URL", ""),
             pipeline=env("HUBSPOT_PIPELINE") or cls.pipeline,
-            deal_stage=env("HUBSPOT_DEAL_STAGE") or cls.deal_stage,
+            deal_stage=env("HUBSPOT_DEAL_STAGE", ""),
             model=env("CLAUDE_MODEL") or cls.model,
         )

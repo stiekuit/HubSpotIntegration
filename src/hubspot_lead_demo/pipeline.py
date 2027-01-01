@@ -2,6 +2,8 @@
 
 import html
 import logging
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,6 +12,10 @@ from .models import Lead, Qualification, SyncResult
 from .qualifier import Qualifier
 
 log = logging.getLogger(__name__)
+
+# HubSpot can create a company from the contact's email domain by itself. In a live test that
+# took about a second, and the link to the contact another second.
+COMPANY_WAITS = (1.0, 1.0, 2.0, 2.0, 2.0)
 
 _CONTACT = {"groupName": "contactinformation"}
 PROPERTIES: list[tuple[str, dict[str, Any]]] = [
@@ -29,12 +35,14 @@ PROPERTIES: list[tuple[str, dict[str, Any]]] = [
 
 class LeadPipeline:
     def __init__(
-        self, hubspot: HubSpotClient, qualifier: Qualifier, *, pipeline: str, deal_stage: str
+        self, hubspot: HubSpotClient, qualifier: Qualifier, *, pipeline: str,
+        deal_stage: str = "", sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._hubspot = hubspot
         self._qualifier = qualifier
         self._pipeline = pipeline
         self._deal_stage = deal_stage
+        self._sleep = sleep
 
     def setup(self) -> list[str]:
         """Create the custom properties. Returns the ones that were missing."""
@@ -62,7 +70,7 @@ class LeadPipeline:
             "ai_lead_tier": q.tier,
         })
         contact_id = contact["id"]
-        company_id = self._company(lead)
+        company_id = self._company(lead, contact_id)
         if company_id:
             hs.associate("contacts", contact_id, "companies", company_id)
 
@@ -88,16 +96,33 @@ class LeadPipeline:
             company_id=company_id, deal_id=deal_id, deal_created=deal_created, qualification=q,
         )
 
-    def _company(self, lead: Lead) -> str | None:
+    def _company(self, lead: Lead, contact_id: str) -> str | None:
+        """Use the company that HubSpot has or is about to make. Create one only if none comes."""
         domain = lead.company_domain
         if not domain:
             return None
-        found = self._hubspot.find("companies", "domain", domain)
+        found = self._existing_company(contact_id, domain)
+        for seconds in COMPANY_WAITS:
+            if found:
+                break
+            self._sleep(seconds)
+            found = self._existing_company(contact_id, domain)
         if not found:
             found = self._hubspot.create(
                 "companies", {"domain": domain, "name": lead.company or domain}
             )
+        elif lead.company and not found["properties"].get("name"):
+            # Companies that HubSpot makes can be nameless. A name already there is kept.
+            self._hubspot.update("companies", found["id"], {"name": lead.company})
         return str(found["id"])
+
+    def _existing_company(self, contact_id: str, domain: str) -> dict[str, Any] | None:
+        """Look at the contact's own links first, because search can lag behind."""
+        for company_id in self._hubspot.linked_ids("contacts", contact_id, "companies"):
+            company = self._hubspot.get("companies", company_id, ["domain", "name"])
+            if company and company["properties"].get("domain") == domain:
+                return company
+        return self._hubspot.find("companies", "domain", domain, ["name"])
 
     def _deal(self, lead: Lead) -> tuple[str, bool]:
         """One deal per lead. An existing deal is left alone: sales may have moved it on."""
@@ -109,6 +134,8 @@ class LeadPipeline:
 
         if found := existing():
             return found, False
+        if not self._deal_stage:
+            self._deal_stage = self._hubspot.first_stage(self._pipeline)
         deal = self._hubspot.create("deals", {
             "dealname": f"{lead.company or lead.email} - website enquiry",
             "pipeline": self._pipeline,
