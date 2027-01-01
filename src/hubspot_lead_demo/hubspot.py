@@ -14,6 +14,8 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://api.hubapi.com"
 VERSION = "2026-03"
 Json = dict[str, Any]
+# HubSpot's fixed ids for links from a task.
+TASK_LINKS = {"contacts": 204, "companies": 192}
 
 
 class HubSpotError(Exception):
@@ -112,10 +114,18 @@ class HubSpotClient:
                 return None
             raise
 
-    def create(self, kind: str, properties: Json) -> Json:
-        return self.request(
-            "POST", f"/crm/objects/{VERSION}/{kind}", json={"properties": properties}
-        )
+    def create(
+        self, kind: str, properties: Json, *, links: list[tuple[str, str]] | None = None
+    ) -> Json:
+        """Create a record. links, as (kind, id), are made in the same step; tasks only."""
+        body: Json = {"properties": properties}
+        if links:
+            body["associations"] = [
+                {"to": {"id": to_id}, "types": [{"associationCategory": "HUBSPOT_DEFINED",
+                                                "associationTypeId": TASK_LINKS[to_kind]}]}
+                for to_kind, to_id in links
+            ]
+        return self.request("POST", f"/crm/objects/{VERSION}/{kind}", json=body)
 
     def update(self, kind: str, record_id: str, properties: Json) -> Json:
         return self.request(
@@ -156,6 +166,25 @@ class HubSpotClient:
         results = found.get("results", [])
         return results[0] if results else None
 
+    def search(
+        self, kind: str, filter_groups: list[list[Json]], properties: list[str], *, limit: int
+    ) -> tuple[list[Json], bool]:
+        """Records that match every filter of any group, and whether there are more."""
+        rows: list[Json] = []
+        after: str | None = None
+        while True:
+            body: Json = {"filterGroups": [{"filters": group} for group in filter_groups],
+                          "properties": properties, "limit": min(100, limit - len(rows))}
+            if after:
+                body["after"] = after
+            found = self.request(
+                "POST", f"/crm/objects/{VERSION}/{kind}/search", json=body, repeatable=True
+            )
+            rows += found.get("results", [])
+            after = found.get("paging", {}).get("next", {}).get("after")
+            if not after or len(rows) >= limit:
+                return rows, bool(after)
+
     def associate(self, kind: str, record_id: str, to_kind: str, to_id: str) -> None:
         """Link two records with HubSpot's default link type. Safe to repeat."""
         self.request(
@@ -174,14 +203,27 @@ class HubSpotClient:
 
     def first_stage(self, pipeline: str) -> str:
         """The id of the first stage of a deal pipeline."""
+        stages = self._stages(pipeline)
+        # HubSpot sorts stages with the same displayOrder by label.
+        return str(min(stages, key=lambda s: (s["displayOrder"], s["label"]))["id"])
+
+    def closed_stage(self, pipeline: str, *, won: bool) -> str:
+        """The id of the won or lost stage. HubSpot marks them with probability 1 and 0."""
+        for stage in self._stages(pipeline):
+            info = stage.get("metadata", {})
+            if info.get("isClosed") == "true" and (float(info.get("probability", 0)) == 1) == won:
+                return str(stage["id"])
+        raise HubSpotError(
+            0, f"deal pipeline {pipeline} has no closed {'won' if won else 'lost'} stage")
+
+    def _stages(self, pipeline: str) -> list[Json]:
         found = self.request(
             "GET", f"/crm/pipelines/{VERSION}/deals/{quote(pipeline, safe='')}"
         )
         stages = [s for s in found.get("stages", []) if not s.get("archived")]
         if not stages:
             raise HubSpotError(0, f"deal pipeline {pipeline} has no stages")
-        # HubSpot sorts stages with the same displayOrder by label.
-        return str(min(stages, key=lambda s: (s["displayOrder"], s["label"]))["id"])
+        return stages
 
     def ensure_property(self, kind: str, definition: Json) -> bool:
         """Create a custom property unless it exists. True when it was created."""
