@@ -106,12 +106,12 @@ It never sends an email. A salesperson checks the draft and decides.
 
 ## Known limits
 
-- `reactivate` and `seed` have only run against the simulated HubSpot so far.
 - An account looks quiet if nobody logged their calls and emails in HubSpot.
 - Reasons come only from the deal history in HubSpot. It doesn't look for outside news.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.
 - A task has an assignee only if the company has an owner in HubSpot.
-- Tested in a HubSpot test account with keyword scoring. Scoring by Claude has not been run live yet.
+- Tested in a HubSpot test account with keyword scoring and template drafts. Scoring and drafts by
+  Claude have not been run live yet.
 - If HubSpot takes longer than the 8-second wait to create its own company for a new contact, the
   demo creates one too, which leaves a duplicate.
 - HubSpot doesn't enforce unique company domains, and search can lag. Two new leads from the same
