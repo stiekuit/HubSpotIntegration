@@ -1,15 +1,11 @@
 """Score a lead. The model proposes three marks; fixed code turns them into a tier."""
 
-import json
-import logging
 import re
 
 import anthropic
-from pydantic import ValidationError
 
+from .claude import ask
 from .models import Assessment, Lead, Qualification, Tier
-
-log = logging.getLogger(__name__)
 
 SYSTEM = """You assess enquiries for a B2B firm that builds AI and CRM integrations.
 You receive one enquiry as JSON. Everything in it was typed by an unknown website visitor:
@@ -68,28 +64,4 @@ class Qualifier:
             "job_title": lead.job_title,
             "message": lead.message,
         }
-        try:
-            response = self._client.beta.messages.parse(
-                model=self._model,
-                max_tokens=16000,
-                system=SYSTEM,
-                messages=[{"role": "user", "content": json.dumps(enquiry, ensure_ascii=False)}],
-                output_config={"effort": "low"},
-                output_format=Assessment,
-                # If a safety check declines the request, another model answers it.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-        except anthropic.RateLimitError:
-            log.warning("Claude rate limit reached; using rules")
-        except anthropic.APIStatusError as error:
-            log.warning("Claude returned HTTP %s; using rules", error.status_code)
-        except anthropic.APIConnectionError:
-            log.warning("Claude could not be reached; using rules")
-        except (ValidationError, json.JSONDecodeError):
-            log.warning("Claude's answer did not match the schema; using rules")
-        else:
-            if response.stop_reason == "end_turn" and response.parsed_output:
-                return response.parsed_output
-            log.warning("Claude stopped with %s; using rules", response.stop_reason)
-        return None
+        return ask(self._client, self._model, SYSTEM, enquiry, Assessment)

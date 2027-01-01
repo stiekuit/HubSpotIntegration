@@ -56,6 +56,21 @@ the made-up `.example` domain. Then:
 hubspot-lead-demo send examples/lead.json
 ```
 
+## 5. Find accounts that went quiet
+
+A new test account has no old customers, so add two made-up ones first. Use `seed` only in a test
+account.
+
+```bash
+hubspot-lead-demo seed
+hubspot-lead-demo reactivate           # preview, writes nothing
+hubspot-lead-demo reactivate --save    # creates the tasks
+```
+
+Wait a minute after `seed`, because HubSpot's search takes a moment to catch up. The tasks appear
+on the company and contact, and under **Tasks**. According to HubSpot's documentation the contact
+scopes above also cover tasks. If HubSpot answers 403, add the scope that its message names.
+
 ## Live checklist
 
 - [ ] `setup` lists four properties; a second run creates nothing
@@ -63,6 +78,8 @@ hubspot-lead-demo send examples/lead.json
 - [ ] The company, deal and note are linked to the contact
 - [ ] Sending the same file again says "already processed"
 - [ ] The summary reads as if written by Claude, and the output says "scored by claude"
+- [ ] `reactivate` lists Harbour Foods and Ridgeway College, and leaves accounts with open deals alone
+- [ ] After `--save`, each has one task with the draft; a second run creates none
 
 New deals go to the first stage of the `default` pipeline. To use another one, set
 `HUBSPOT_PIPELINE`, and `HUBSPOT_DEAL_STAGE` if it shouldn't be the first stage, to the internal

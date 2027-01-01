@@ -1,4 +1,5 @@
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -15,6 +16,7 @@ from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.models import Assessment, Lead
 from hubspot_lead_demo.pipeline import LeadPipeline
 from hubspot_lead_demo.qualifier import Qualifier, decide
+from hubspot_lead_demo.reactivation import Draft, Reactivator, add_samples
 
 HOT, WARM, COLD = DEMO_LEADS
 URL = "https://demo.example/webhooks/hubspot"
@@ -233,6 +235,120 @@ def test_out_of_range_mark_is_rejected():
         assessment(fit=11)
 
 
+# Reactivation
+
+NOW = datetime(2027, 1, 1, 9, tzinfo=UTC)
+
+
+@pytest.fixture
+def quiet(client):
+    add_samples(client, "default", NOW)
+    return Reactivator(client, None, "m", now=NOW)
+
+
+def company(fake, name):
+    return next(c["properties"] for c in fake.records["companies"].values()
+                if c["properties"]["name"] == name)
+
+
+def names(report):
+    return [s.account.name for s in report.suggestions]
+
+
+def test_quiet_accounts_are_found_past_customers_first(quiet):
+    report = quiet.run()
+    assert names(report) == ["Harbour Foods", "Ridgeway College"]
+    assert [s.quiet_days for s in report.suggestions] == [270, 210]
+
+
+def test_preview_writes_nothing(quiet, fake):
+    before = len(fake.calls)
+    quiet.run()
+    assert all(method == "GET" or path.endswith("/search") for method, path in fake.calls[before:])
+
+
+def test_saved_drafts_are_linked_tasks_and_are_not_repeated(quiet, fake):
+    report = quiet.run(save=True)
+    s = report.suggestions[0]
+    assert ("tasks", s.task_id, "companies", s.account.company_id) in fake.links
+    assert ("tasks", s.task_id, "contacts", s.account.contact_id) in fake.links
+    assert fake.records["tasks"][s.task_id]["properties"]["hs_task_status"] == "NOT_STARTED"
+    again = quiet.run(save=True)
+    assert not again.suggestions and len(fake.records["tasks"]) == 2
+
+
+def test_an_old_task_does_not_block_a_new_draft(quiet, fake):
+    quiet.run(save=True)
+    for task in fake.records["tasks"].values():
+        task["properties"]["hs_createdate"] = (NOW - timedelta(days=200)).isoformat()
+    assert len(quiet.run().suggestions) == 2
+
+
+def test_recent_contact_means_not_quiet(quiet, fake):
+    harbour = company(fake, "Harbour Foods")
+    harbour["notes_last_contacted"] = "2026-12-20T10:00:00Z"
+    assert names(quiet.run()) == ["Ridgeway College"]
+    harbour["notes_last_contacted"] = "2026-06-20T10:00:00.123Z"  # later than the deal
+    assert quiet.run().suggestions[0].quiet_days == 194
+
+
+def test_days_sets_what_counts_as_quiet(quiet):
+    assert names(quiet.run(days=240)) == ["Harbour Foods"]
+
+
+def test_limit_reports_the_rest(quiet):
+    report = quiet.run(limit=1)
+    assert len(report.suggestions) == 1 and report.not_shown == 1
+
+
+def test_open_deal_is_left_alone(quiet, client, fake):
+    deal = client.create("deals", {"dealstage": "101"})
+    harbour = quiet.run().suggestions[0].account.company_id
+    client.associate("deals", deal["id"], "companies", harbour)
+    report = quiet.run()
+    assert names(report) == ["Ridgeway College"] and "open deal" in report.skipped[0].why
+
+
+@pytest.mark.parametrize("field,value", [
+    ("hs_email_optout", "true"), ("hs_email_hard_bounce_reason_enum", "BAD"), ("email", None)])
+def test_nobody_who_cannot_be_emailed_is_suggested(quiet, fake, field, value):
+    for contact in fake.records["contacts"].values():
+        contact["properties"][field] = value
+    report = quiet.run()
+    assert not report.suggestions and len(report.skipped) == 2
+
+
+def test_samples_can_be_added_twice(quiet, client, fake):
+    add_samples(client, "default", NOW)
+    assert {k: len(v) for k, v in fake.records.items()} == {
+        "contacts": 2, "companies": 2, "deals": 2}
+
+
+def test_claude_drafts_without_seeing_the_contact(quiet, client, fake):
+    stub = StubClaude(Draft(reason="r", subject="s", message="<b>hello</b>"))
+    report = Reactivator(client, stub, "m", now=NOW).run(save=True)
+    s = report.suggestions[0]
+    assert s.source == "claude" and s.email_text.startswith("Hi Naledi,")
+    sent = str(stub.requests)
+    assert "Harbour Foods" in sent and "Naledi" not in sent and "example.com" not in sent
+    assert "<b>hello" not in fake.records["tasks"][s.task_id]["properties"]["hs_task_body"]
+
+
+def test_lost_reason_stays_out_of_the_customer_message(quiet):
+    lost = quiet.run().suggestions[1]
+    assert "Budget" in lost.draft.reason and "Budget" not in lost.email_text
+
+
+def test_search_reads_every_page_up_to_the_limit(client):
+    for _ in range(5):
+        client.create("companies", {"domain": "x"})
+    match = [[{"propertyName": "domain", "operator": "EQ", "value": "x"}]]
+    rows, more = client.search("companies", match, [], limit=3)
+    assert len(rows) == 3 and more
+    rows, more = client.search("companies", match, [], limit=5)
+    assert len(rows) == 5 and not more
+
+
 # Web service
 
 @pytest.fixture
@@ -283,6 +399,12 @@ def test_offline_demo_runs(capsys):
     assert main(["--no-ai", "demo"]) == 0
     out = capsys.readouterr().out
     assert "SIMULATED" in out and "already processed" in out
+
+
+def test_simulated_reactivation_runs(capsys):
+    assert main(["--no-ai", "reactivate", "--simulated", "--save"]) == 0
+    out = capsys.readouterr().out
+    assert "No email was sent" in out and "already has a recent reconnect task" in out
 
 
 def test_live_command_without_a_token_explains(monkeypatch, capsys):
