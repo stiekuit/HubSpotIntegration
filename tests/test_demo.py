@@ -36,8 +36,8 @@ def client(fake, sleeps):
 
 
 @pytest.fixture
-def pipeline(client):
-    return LeadPipeline(client, Qualifier(None, "m"), pipeline="default", deal_stage="s")
+def pipeline(client, sleeps):
+    return LeadPipeline(client, Qualifier(None, "m"), pipeline="default", sleep=sleeps.append)
 
 
 class StubClaude:
@@ -100,6 +100,51 @@ def test_repeat_after_a_failure_midway_makes_no_duplicates(pipeline, fake, clien
     assert not r.already_processed and not r.deal_created
     assert {k: len(v) for k, v in fake.records.items()} == {
         "contacts": 1, "companies": 1, "deals": 1, "notes": 1}
+
+
+@pytest.mark.parametrize("delay", [1, 2, 3, 6, 9])
+def test_company_made_by_hubspot_is_used_and_named(pipeline, fake, delay):
+    fake.auto_company_after = delay
+    r = pipeline.process(HOT)
+    (company,) = fake.records["companies"].values()
+    assert company["id"] == r.company_id and company["properties"]["name"] == HOT.company
+    assert ("deals", r.deal_id, "companies", r.company_id) in fake.links
+
+
+def test_company_is_created_when_hubspot_makes_none(pipeline, fake, sleeps):
+    pipeline.process(HOT)
+    (company,) = fake.records["companies"].values()
+    assert company["properties"]["name"] == HOT.company
+    assert sum(sleeps) == 8
+
+
+def test_existing_company_name_is_kept_without_waiting(pipeline, fake, client, sleeps):
+    known = client.create("companies", {"domain": HOT.company_domain, "name": "Sales' name"})
+    assert pipeline.process(HOT).company_id == known["id"]
+    assert fake.records["companies"][known["id"]]["properties"]["name"] == "Sales' name"
+    assert sleeps == []
+
+
+def test_company_linked_to_the_contact_is_found_before_search_catches_up(
+    pipeline, fake, client, monkeypatch
+):
+    fake.auto_company_after = 1
+    monkeypatch.setattr(client, "find", lambda *a: None)
+    pipeline.process(HOT)
+    assert len(fake.records["companies"]) == 1
+
+
+def test_deal_goes_to_the_first_active_stage(pipeline, fake):
+    r = pipeline.process(HOT)
+    assert fake.records["deals"][r.deal_id]["properties"]["dealstage"] == "101"
+
+
+def test_configured_deal_stage_wins(client, fake):
+    chosen = LeadPipeline(client, Qualifier(None, "m"), pipeline="default", deal_stage="s",
+                          sleep=lambda _: None)
+    r = chosen.process(HOT)
+    assert fake.records["deals"][r.deal_id]["properties"]["dealstage"] == "s"
+    assert not any("pipelines" in path for _, path in fake.calls)
 
 
 def test_empty_fields_do_not_erase_existing_data(pipeline, fake):

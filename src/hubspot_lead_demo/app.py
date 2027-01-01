@@ -3,6 +3,8 @@
 import hmac
 import json
 import logging
+import time
+from collections.abc import Callable
 from typing import Annotated
 
 import anthropic
@@ -63,7 +65,10 @@ def create_app(settings: Settings, pipeline: LeadPipeline) -> FastAPI:
     return app
 
 
-def build_pipeline(settings: Settings, hubspot: HubSpotClient, *, use_ai: bool) -> LeadPipeline:
+def build_pipeline(
+    settings: Settings, hubspot: HubSpotClient, *, use_ai: bool,
+    sleep: Callable[[float], None] = time.sleep,
+) -> LeadPipeline:
     client = anthropic.Anthropic(timeout=60) if use_ai else None
     return LeadPipeline(hubspot, Qualifier(client, settings.model),
-                        pipeline=settings.pipeline, deal_stage=settings.deal_stage)
+                        pipeline=settings.pipeline, deal_stage=settings.deal_stage, sleep=sleep)

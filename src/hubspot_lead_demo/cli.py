@@ -51,7 +51,7 @@ def demo(settings: Settings, use_ai: bool) -> None:
           + (", except enquiry text sent to Claude." if use_ai else "."))
     fake = FakeHubSpot()
     client = HubSpotClient("simulated", transport=fake.transport())
-    pipeline = build_pipeline(settings, client, use_ai=use_ai)
+    pipeline = build_pipeline(settings, client, use_ai=use_ai, sleep=lambda _: None)
     pipeline.setup()
     for lead in DEMO_LEADS:
         show(lead, pipeline.process(lead))

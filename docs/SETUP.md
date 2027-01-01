@@ -64,8 +64,13 @@ hubspot-lead-demo send examples/lead.json
 - [ ] Sending the same file again says "already processed"
 - [ ] The summary reads as if written by Claude, and the output says "scored by claude"
 
-If the account has its own deal pipeline, set `HUBSPOT_PIPELINE` and `HUBSPOT_DEAL_STAGE` to the
-internal IDs from the pipeline settings.
+New deals go to the first stage of the `default` pipeline. To use another one, set
+`HUBSPOT_PIPELINE`, and `HUBSPOT_DEAL_STAGE` if it shouldn't be the first stage, to the internal
+IDs from the pipeline settings.
+
+HubSpot can create a company from a contact's email domain by itself (**Settings > Objects >
+Companies > Create and associate companies with contacts**). The demo waits up to 8 seconds for
+that company and uses it, so the first lead from a new company takes a little longer.
 
 ## Optional: the web service
 

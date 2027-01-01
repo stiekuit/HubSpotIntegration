@@ -139,13 +139,15 @@ class HubSpotClient:
                 raise HubSpotError(409, f"{kind} conflicts with a record that can't be read")
         return self.update(kind, found["id"], properties), False
 
-    def find(self, kind: str, prop: str, value: str) -> Json | None:
+    def find(
+        self, kind: str, prop: str, value: str, properties: list[str] | None = None
+    ) -> Json | None:
         """Search for one record. New records can take a moment to appear in search."""
         body = {
             "filterGroups": [
                 {"filters": [{"propertyName": prop, "operator": "EQ", "value": value}]}
             ],
-            "properties": [prop],
+            "properties": [prop, *(properties or [])],
             "limit": 1,
         }
         found = self.request(
@@ -161,7 +163,25 @@ class HubSpotClient:
             f"/crm/objects/{VERSION}/{kind}/{record_id}/associations/default/{to_kind}/{to_id}",
         )
 
+    def linked_ids(self, kind: str, record_id: str, to_kind: str) -> list[str]:
+        """Ids of the linked records. Unlike search, this does not wait for an index."""
+        found = self.request(
+            "GET", f"/crm/objects/{VERSION}/{kind}/{record_id}/associations/{to_kind}"
+        )
+        return [str(row["toObjectId"]) for row in found.get("results", [])]
+
     # Set-up
+
+    def first_stage(self, pipeline: str) -> str:
+        """The id of the first stage of a deal pipeline."""
+        found = self.request(
+            "GET", f"/crm/pipelines/{VERSION}/deals/{quote(pipeline, safe='')}"
+        )
+        stages = [s for s in found.get("stages", []) if not s.get("archived")]
+        if not stages:
+            raise HubSpotError(0, f"deal pipeline {pipeline} has no stages")
+        # HubSpot sorts stages with the same displayOrder by label.
+        return str(min(stages, key=lambda s: (s["displayOrder"], s["label"]))["id"])
 
     def ensure_property(self, kind: str, definition: Json) -> bool:
         """Create a custom property unless it exists. True when it was created."""
