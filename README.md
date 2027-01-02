@@ -63,7 +63,7 @@ flowchart LR
   A -->|submit_draft| V{Checks in code}
   V -->|reasons| A
   V -->|passed| D[(Database: waiting drafts)]
-  D --> P[A person edits, approves or rejects]
+  D --> P[A person edits, approves, rejects or deletes]
   P -->|approved| T[HubSpot task]
 ```
 
@@ -109,8 +109,9 @@ The weights and limits are starting values, not tuned on real leads.
    a short email. Code checks it for placeholders, numbers that are in no source, case studies it
    never looked up, and quoted internal notes. A draft that fails goes back with the reasons.
    Without Claude, a template does it.
-5. **Hand over:** on the approval page, a person edits, approves or rejects each draft, and an
-   approved one becomes an email task in HubSpot. The command does the same without the page:
+5. **Hand over:** on the approval page, a person edits, approves, rejects or deletes each
+   draft, and an approved one becomes an email task in HubSpot. Edits can be saved for later.
+   A rejected account is left alone for 180 days; a deleted draft lets it be found again. The command does the same without the page:
    `--save` creates the tasks, and without it you only see a preview.
 
 It never sends an email. A salesperson checks the draft and decides.

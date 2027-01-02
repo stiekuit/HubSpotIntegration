@@ -219,6 +219,19 @@ class Store:
             run("""UPDATE drafts SET status = 'pending', problem = ?, updated_at = ?
                 WHERE id = ?""", problem, stamp(), draft_id)
 
+    def edit(self, draft_id: str, subject: str, message: str) -> bool:
+        """Keep a person's changes while the draft goes on waiting."""
+        with self._connect() as run:
+            done = run("""UPDATE drafts SET subject = ?, message = ?, updated_at = ?
+                WHERE id = ? AND status = 'pending'""", subject, message, stamp(), draft_id)
+            return bool(done.rowcount == 1)
+
+    def delete(self, draft_id: str) -> bool:
+        """Remove a waiting draft. Unlike a rejection, it does not keep the account out."""
+        with self._connect() as run:
+            done = run("DELETE FROM drafts WHERE id = ? AND status = 'pending'", draft_id)
+            return bool(done.rowcount == 1)
+
     def reject(self, draft_id: str, who: str) -> bool:
         with self._connect() as run:
             done = run("""UPDATE drafts SET status = 'rejected', decided_by = ?, updated_at = ?

@@ -300,6 +300,24 @@ def test_rejected_account_is_left_alone(queued, hubspot, store):
     assert not report.suggestions
 
 
+def test_saved_edits_wait_and_count_as_edited(queued, hubspot, store):
+    i = queued[0]["id"]
+    assert store.edit(i, "New", "Mine")
+    d = store.draft(i)
+    assert (d["status"], d["subject"], d["message"]) == ("pending", "New", "Mine")
+    approve(hubspot, store, i, subject=d["subject"], message=d["message"], who="mia")
+    assert store.decisions(NOW - timedelta(days=1))["rules"]["edited"] == 1
+    assert not store.edit(i, "Too", "late") and not store.delete(i)
+    assert store.draft(i)["subject"] == "New"
+
+
+def test_deleted_draft_lets_the_account_be_found_again(queued, hubspot, store):
+    d = queued[0]
+    assert store.delete(d["id"]) and not store.delete(d["id"])
+    report = Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+    assert [s.account.name for s in report.suggestions] == [d["company_name"]]
+
+
 # Pages
 
 SETTINGS = Settings(admin_password="correct horse battery", simulated=True)
@@ -511,6 +529,20 @@ def test_unedited_approval_counts_as_is(web):
     row = re.search(r"<td[^>]*>a template</td><td[^>]*>(\d)</td><td[^>]*>(\d)</td>",
                     web.get("/monitoring").text)
     assert row.groups() == ("1", "0")
+
+
+def test_save_and_delete_on_the_page(web):
+    t = token(web)
+    page = web.post("/find", data={"token": t}).text
+    path = re.search(r'action="(/drafts/\w+)"', page)[1]
+    form = {"token": t, "subject": "Mine", "message": "One\r\nTwo"}
+    page = web.post(path, data={**form, "action": "save"}).text
+    assert "Your changes are saved" in page and 'value="Mine"' in page and "\nOne\nTwo<" in page
+    assert "be empty" in web.post(path, data={**form, "message": " ", "action": "save"}).text
+    page = web.post(path, data={"token": t, "action": "delete"}).text
+    assert "Deleted." in page and path not in page
+    assert "already handled" in web.post(path, data={**form, "action": "save"}).text
+    assert "New drafts are ready" in web.post("/find", data={"token": t}).text
 
 
 def test_page_escapes_text_and_ignores_words_in_the_address(web):
