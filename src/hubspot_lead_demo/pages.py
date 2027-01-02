@@ -6,7 +6,8 @@ from typing import Any
 
 from . import charts
 from .models import SyncResult
-from .store import Row
+from .people import Person
+from .store import LEFT_ALONE_DAYS, Row
 
 CSS = """
 *{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#1a2630;
@@ -49,7 +50,11 @@ margin:0 12px 8px 0}button.danger{
 background:#a33c08;border-color:#a33c08}
 button.danger:hover{background:#7d2d05}
 .bar form{margin:0}.bar button{min-height:40px;padding:6px 14px;background:none;
-border-color:#87929d}.bar button:hover{background:#2b3a48}.row{display:flex;flex-wrap:wrap;gap:12px;
+border-color:#87929d}.bar button:hover{background:#2b3a48}
+.words{white-space:pre-line}.check{display:flex;gap:10px;align-items:flex-start;font-weight:400;
+font-size:16px}.check input{width:20px;height:20px;flex:none;margin:2px 0}.bar .row a{color:#fff}
+.narrow{max-width:420px}.row>select,.row>input{width:auto;flex:1 1 180px}
+.row{display:flex;flex-wrap:wrap;gap:12px;
 align-items:center}:focus-visible{outline:3px solid #7c93f2;outline-offset:2px}
 dl{margin:0}dl>div{display:flex;flex-wrap:wrap;gap:2px 12px;padding:10px 0;
 border-bottom:1px solid #e4e8ec}dt{flex:0 0 110px;font-weight:500}dd{margin:0;flex:1 1 200px;
@@ -91,30 +96,34 @@ def _document(title: str, body: str, css_class: str = "") -> str:
             f'<script>{SCRIPT}</script></body></html>')
 
 
-def page(site: str, path: str, title: str, intro: str, body: str, *, simulated: bool) -> str:
+def page(site: str, path: str, title: str, intro: str, body: str, *, who: Person,
+         simulated: bool) -> str:
+    menu = MENU + [("/settings", "Settings")] if who.may("admin") else MENU
     links = "".join(f'<a href="{to}"{" aria-current=page" if to == path else ""}>{name}</a>'
-                    for to, name in MENU)
+                    for to, name in menu)
     where = "Simulated HubSpot, made-up people" if simulated else "Connected to HubSpot"
     return _document(
         f"{title} - {site}",
         f'<header><div class="bar"><b>{e(site)}</b><nav aria-label="Main">{links}</nav>'
-        f'<div class="row"><small>{where}</small>'
+        f'<div class="row"><small>{where}</small><a href="/account">{e(who.name)}</a>'
         '<form method="post" action="/sign-out"><button>Sign out</button>'
         '</form></div></div></header><main>'
         f'<div class="lead{" big" if path == "/" else ""}"><h1>{e(title)}</h1>'
         f'<p class="soft">{e(intro)}</p></div>{body}</main>')
 
 
-def sign_in(site: str, problem: str = "") -> str:
+def sign_in(site: str, problem: str = "", done: str = "") -> str:
     fault = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    if done:
+        fault = f'<p class="note" role="status">{e(done)}</p>'
     return _document(
         f"Sign in - {site}",
         f'<main><div class="big"><h1>{e(site)}</h1><p>Score new enquiries and win back quiet '
         "customers in HubSpot.</p></div>"
         f'<form class="card" method="post" action="/sign-in">{fault}'
         '<div><label for="name">Your name</label><input id="name" name="name" maxlength="60" '
-        'autocomplete="name" required><p class="soft small">It is saved with the drafts you '
-        "approve.</p></div>"
+        'autocomplete="username" required><p class="soft small">It is saved with the drafts you '
+        "approve. The owner signs in as admin.</p></div>"
         '<div><label for="password">Password</label><input id="password" name="password" '
         'type="password" autocomplete="current-password" required></div>'
         "<button>Open the demo</button></form></main>", "signin")
@@ -182,7 +191,8 @@ EXAMPLES = [
 ]
 
 
-def score(fields: dict[str, str], token: str, result: SyncResult | None, problem: str) -> str:
+def score(fields: dict[str, str], token: str, result: SyncResult | None, problem: str,
+          *, can_act: bool) -> str:
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     email, first_name, title, message = (fields.get(k, "") for k in FIELDS)
     examples = "".join(f'<a class="button quiet" href="/score?example={n}">{e(x[0])}</a>'
@@ -199,7 +209,8 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
         f'maxlength="200" value="{e(title)}"></div>'
         '<div><label for="message">Message</label><textarea class="short" id="message" '
         f'name="message" required maxlength="5000">\n{e(message)}</textarea></div>'
-        '<div class="row"><button>Score enquiry</button></div></form>')
+        + ('<div class="row"><button>Score enquiry</button></div>' if can_act else LOOK_ONLY)
+        + "</form>")
     if not result:
         side = ('<section class="card" id="result"><h2>No score yet</h2><p class="soft">Press '
                 "Score enquiry to see the marks, the reason and the HubSpot records.</p></section>")
@@ -298,11 +309,13 @@ def _writer(source: str) -> str:
     return "Claude" if source == "claude" else "a template"
 
 
+LOOK_ONLY = ('<p class="note">You are signed in as a viewer, so you can look but not change '
+             "anything.</p>")
 REASONS = ("Wrong or made-up facts", "Not useful to the customer", "Wrong tone or wording",
            "Wrong person or time", "Something else")
 
 
-def _draft(d: Row, hidden: str) -> str:
+def _draft(d: Row, hidden: str, can_act: bool) -> str:
     """One waiting draft, with everything the approver needs to judge it."""
     i, reply = e(d["id"]), d["kind"] == "reply"
     fault = f'<p class="bad">{e(d["problem"])}</p>' if d["problem"] else ""
@@ -313,6 +326,11 @@ def _draft(d: Row, hidden: str) -> str:
     options = "".join(f"<option>{e(reason)}</option>" for reason in REASONS)
     hint = ("The enquiry stays in HubSpot, whatever you choose here." if reply else
             "Rejecting leaves the account alone for 180 days. Deleting lets it be found again.")
+    if not can_act:
+        return (f'<section class="card"><div><h2>{e(d["company_name"])}</h2>'
+                f'<p class="soft small">{about}. Written by {_writer(d["source"])}.</p></div>'
+                + _facts([*facts, ("Subject", d["subject"])])
+                + f'<p class="words">{e(d["message"])}</p></section>')
     return (
         f'<form class="card" method="post" action="/drafts/{i}">{hidden}'
         f'<div><h2>{e(d["company_name"])}</h2><p class="soft small">{about}. '
@@ -336,7 +354,7 @@ def _draft(d: Row, hidden: str) -> str:
 
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
-           *, can_reset: bool, left_alone: list[Row] | None) -> str:
+           *, can_act: bool, draft_days: int, can_reset: bool, left_alone: list[Row] | None) -> str:
     """left_alone is only given straight after a search."""
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     parts = []
@@ -344,18 +362,21 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         parts.append(f'<p class="note" role="status">{e(message)}</p>')
     if problem:
         parts.append(f'<p class="warn" role="alert">{e(problem)}</p>')
-    replies = [_draft(d, hidden) for d in waiting if d["kind"] == "reply"]
-    quiet = [_draft(d, hidden) for d in waiting if d["kind"] != "reply"]
+    replies = [_draft(d, hidden, can_act) for d in waiting if d["kind"] == "reply"]
+    quiet = [_draft(d, hidden, can_act) for d in waiting if d["kind"] != "reply"]
+    if not can_act:
+        parts.append(LOOK_ONLY)
     parts.append("<h2>Replies to new enquiries</h2>")
     parts.append(f'<div class="two">{"".join(replies)}</div>' if replies else
-                 '<div class="card"><p>No replies are waiting. '
-                 '<a href="/score">Score an enquiry</a> to get one.</p></div>')
+                 '<div class="card"><p>No replies are waiting.'
+                 + (' <a href="/score">Score an enquiry</a> to get one.' if can_act else "")
+                 + "</p></div>")
     parts.append("<h2>Messages to quiet accounts</h2>")
     parts.append(
         f'<form class="row" method="post" action="/find">{hidden}'
         "<button>Find quiet accounts</button>"
         '<span class="soft small">Drafts up to three messages. With Claude this can take a minute.'
-        "</span></form>")
+        "</span></form>" if can_act else "")
     if left_alone:
         again = ("To see them drafted again, select Start the demo again at the end of this page."
                  if can_reset else
@@ -373,6 +394,10 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
                  _when(d["updated_at"])] for d in done]
         heads = ["Company", "Draft", "Result", "By", "HubSpot task", "When (UTC)"]
         parts.append("<h2>Recently decided</h2>" + table(heads, rows))
+    parts.append(f'<p class="soft small">Drafts are deleted {draft_days} days after their last '
+                 "change. After a decision about a quiet account, its HubSpot number and the "
+                 f"decision stay for {LEFT_ALONE_DAYS} days, so that nobody contacts it again too "
+                 "soon.</p>")
     if can_reset:
         parts.append(f'<form method="post" action="/reset">{hidden}'
                      '<button class="quiet">Start the demo again</button></form>')

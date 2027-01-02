@@ -99,6 +99,8 @@ def store(request, tmp_path):
         run("DELETE FROM drafts")
         run("DELETE FROM runs")
         run("DELETE FROM scores")
+        for table in ("users", "settings", "alerts", "alert_times"):
+            run(f"DELETE FROM {table}")  # noqa: S608 - our names
     return made
 
 
@@ -472,9 +474,9 @@ def test_deleted_draft_lets_the_account_be_found_again(queued, hubspot, store):
 SETTINGS = Settings(admin_password="correct horse battery", simulated=True)
 
 
-def signed_in(app, password=SETTINGS.admin_password):
+def signed_in(app, password=SETTINGS.admin_password, name="admin"):
     web = TestClient(app)
-    web.post("/sign-in", data={"name": "mia", "password": password})
+    web.post("/sign-in", data={"name": name, "password": password})
     return web
 
 
@@ -489,7 +491,7 @@ def token(web):
     return re.search(r'name="token" value="(\w+)"', web.get("/drafts").text)[1]
 
 
-PATHS = ("/", "/score", "/drafts", "/results", "/monitoring")
+PATHS = ("/", "/score", "/drafts", "/results", "/monitoring", "/settings", "/account")
 
 
 def test_pages_need_the_password(web, monkeypatch):
@@ -512,7 +514,7 @@ def test_session_cookie_cannot_be_changed_or_outlive_its_time(web, monkeypatch):
 
 
 def test_session_cookie_is_https_only_behind_a_proxy(web):
-    answer = web.post("/sign-in", data={"name": "a", "password": SETTINGS.admin_password},
+    answer = web.post("/sign-in", data={"name": " Admin ", "password": SETTINGS.admin_password},
                       headers={"X-Forwarded-Proto": "https"}, follow_redirects=False)
     cookie = answer.headers["set-cookie"]
     assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
