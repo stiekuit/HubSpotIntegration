@@ -65,6 +65,10 @@ class People:
         good = matches(password, row["password"] if row else NOBODY)
         return _person(row) if row and good else None
 
+    def knows(self, name: str) -> bool:
+        name = tidy(name).casefold()
+        return name == OWNER or self._store.user_named(name) is not None
+
     def find(self, person_id: str) -> Person | None:
         """Read on every request, so a new role or a removal counts at once."""
         if not person_id:

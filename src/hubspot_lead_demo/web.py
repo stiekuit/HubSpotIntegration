@@ -129,9 +129,14 @@ def create_router(
     def open_session(request: Request, fields: Fields) -> Response:
         who = people.sign_in(fields.get("name", ""), fields.get("password", ""))
         if not who:
+            # For the owner of the log only. The page never says which of the two was wrong.
+            known = people.knows(fields.get("name", ""))
+            log.warning("sign-in refused: %s", "wrong password" if known else "no such person here")
             time.sleep(WRONG_PASSWORD_WAIT)
             return HTMLResponse(pages.sign_in(settings.site_title,
-                                              "That name or password is not right."), 401, HEADERS)
+                                              "That name or password is not right. Sign-ins "
+                                              "work only on the site where the person was "
+                                              "added."), 401, HEADERS)
         until = str(int(time.time()) + SESSION_HOURS * 3600)
         value = f"{who.id}.{until}.{sign('session', who.id, until, who.version)}"
         answer = RedirectResponse("/", 303, HEADERS)
@@ -287,10 +292,12 @@ def create_router(
         return MIN_PASSWORD <= len(fields.get("password", "")) <= MAX_PASSWORD
 
     @router.get("/settings")
-    def settings_form(who: Admin, done: str = "", problem: str = "") -> HTMLResponse:
+    def settings_form(request: Request, who: Admin, done: str = "",
+                      problem: str = "") -> HTMLResponse:
         body = settings_page.settings(
             store.users(), alerts.choices(), store.latest_alerts(), form_token(who),
-            NOTICES.get(done, ""), NOTICES.get(problem, ""), mail_ready=alerts.ready)
+            NOTICES.get(done, ""), NOTICES.get(problem, ""), mail_ready=alerts.ready,
+            address=request.headers.get("host", "this address"))
         return show(who, "/settings", "People, alerts and old drafts",
                     "Only admins see this page.", body)
 
