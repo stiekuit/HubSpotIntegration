@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -31,10 +32,13 @@ MAX_FORM = 50_000
 COOKIE = "demo_session"
 SESSION_HOURS = 12
 WRONG_PASSWORD_WAIT = 0.5  # seconds; slows down guessing
+# The browser runs our own script and no other, even if text from HubSpot held one.
+SCRIPT_HASH = base64.b64encode(hashlib.sha256(pages.SCRIPT.encode()).digest()).decode()
 HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                               f"script-src 'sha256-{SCRIPT_HASH}'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
 
@@ -47,6 +51,7 @@ def create_router(
     """reset is only given when HubSpot is simulated. It puts the made-up accounts back."""
     router = APIRouter()
     simulated = reset is not None
+    searching = threading.Lock()
 
     def sign(purpose: str, text: str = "") -> str:
         """Made from the password, so changing the password ends every session."""
@@ -144,7 +149,8 @@ def create_router(
             return score_page(fields, pipeline.process(lead))
         except HubSpotError as error:
             log.error("lead %s failed: %s", lead.lead_id, error)
-            return score_page(fields, problem=NOTICES["hubspot"])
+            return score_page(fields, problem=NOTICES["refused" if error.status == 400
+                                                      else "hubspot"])
 
     @router.get("/results")
     def results(_: User) -> HTMLResponse:
@@ -166,11 +172,15 @@ def create_router(
     @router.post("/find")
     def find(_: User, fields: Form) -> RedirectResponse:
         try:
-            report = reactivator().run(limit=PER_CLICK, queue=True)
+            # A second press waits, then skips the accounts that the first one drafted for.
+            with searching:
+                report = reactivator().run(limit=PER_CLICK, queue=True)
         except HubSpotError as error:
             log.error("search for quiet accounts failed: %s", error)
             return back(problem="hubspot")
-        return back(done="found" if any(s.queued for s in report.suggestions) else "none")
+        if any(s.queued for s in report.suggestions):
+            return back(done="found")
+        return back(done="waiting" if store.drafts(waiting=True, limit=1) else "none")
 
     if reset:
         @router.post("/reset")
@@ -214,11 +224,15 @@ def create_router(
 # The address carries only a code, so a link can't put its own words on the page.
 NOTICES = {
     "found": "New drafts are ready below.",
-    "none": "No new account has been quiet for 180 days or more.",
+    "waiting": "Nothing more to add. The drafts below are waiting for you.",
+    "none": "No new account has been quiet for 180 days or more. Accounts whose draft was "
+            "approved or rejected in that time are left out.",
     "reset": "The demo is back at the start.",
     "approved": "Approved. The task is in HubSpot.",
     "rejected": "Rejected. This account is left alone for 180 days.",
     "hubspot": "HubSpot did not answer properly. Nothing is lost, and it is safe to try again.",
+    "refused": "HubSpot refused these details, so trying them again will not help. Check that the "
+               "email address is real, or ends in .example.com for a test.",
     "handled": "Someone already handled this draft, or is doing it now.",
     "empty": "The subject and message can't be empty.",
 }

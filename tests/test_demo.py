@@ -1,4 +1,5 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -150,6 +151,18 @@ def test_configured_deal_stage_wins(client, fake):
     assert not any("pipelines" in path for _, path in fake.calls)
 
 
+def test_a_double_click_scores_once(pipeline, fake, monkeypatch):
+    def slow(lead):
+        time.sleep(0.1)
+        return Qualifier(None, "m").qualify(lead)
+
+    monkeypatch.setattr(pipeline._qualifier, "qualify", slow)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(pipeline.process, [HOT, HOT]))
+    assert sorted(r.already_processed for r in results) == [False, True]
+    assert len(fake.records["notes"]) == 1
+
+
 def test_empty_fields_do_not_erase_existing_data(pipeline, fake):
     r = pipeline.process(HOT)
     pipeline.process(Lead(email=HOT.email, message="Another question about pricing"))
@@ -157,7 +170,7 @@ def test_empty_fields_do_not_erase_existing_data(pipeline, fake):
 
 
 def test_note_escapes_html(pipeline, fake):
-    pipeline.process(Lead(email="a@b.example", message="<img src=x onerror=alert(1)>"))
+    pipeline.process(Lead(email="a@b.example.com", message="<img src=x onerror=alert(1)>"))
     (note,) = fake.records["notes"].values()
     assert "<img" not in note["properties"]["hs_note_body"]
 
@@ -190,9 +203,9 @@ def test_read_is_retried_after_a_server_error_until_the_limit(client, fake, slee
 
 
 def test_upsert_survives_someone_else_creating_the_contact(client, fake):
-    client.create("contacts", {"email": "a@b.example"})
+    client.create("contacts", {"email": "a@b.example.com"})
     fake.fail_next = [httpx.Response(404, json={})]  # the first read misses it
-    record, created = client.upsert("contacts", "email", "a@b.example", {"firstname": "A"})
+    record, created = client.upsert("contacts", "email", "a@b.example.com", {"firstname": "A"})
     assert not created and record["properties"]["firstname"] == "A"
 
 
@@ -363,6 +376,8 @@ def test_leads_refuses_everyone_when_no_key_is_configured(pipeline):
 def test_bad_email_is_rejected(web):
     bad = {"email": "x", "message": "m"}
     assert web.post("/leads", json=bad, headers={"X-Api-Key": "k"}).status_code == 422
+    refused = {"email": "a@b.example", "message": "m"}
+    assert web.post("/leads", json=refused, headers={"X-Api-Key": "k"}).status_code == 422
 
 
 def webhook_headers(body, *, age_ms=0, secret="s"):

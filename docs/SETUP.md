@@ -48,8 +48,8 @@ This adds `ai_lead_score`, `ai_lead_tier` and `ai_last_lead_id` to contacts, and
 
 ## 4. Send a lead
 
-Change the email in `examples/lead.json` to a test address you own, because HubSpot may reject
-the made-up `.example` domain. Then:
+`examples/lead.json` holds a made-up enquiry. Keep its address ending in `.example.com`, or use a
+test address you own: HubSpot refuses addresses that end in `.example`. Then:
 
 ```bash
 hubspot-lead-demo send examples/lead.json

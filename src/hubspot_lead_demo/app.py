@@ -50,6 +50,9 @@ def create_app(
             return pipeline.process(lead)
         except HubSpotError as error:
             log.error("lead %s failed: %s", lead.lead_id, error)
+            if error.status == 400:
+                raise HTTPException(422, "HubSpot refused these details; sending them again "
+                                         "will not help") from error
             # The caller can safely send the same lead again.
             raise HTTPException(502, "HubSpot did not accept the lead; send it again") from error
 
@@ -105,7 +108,8 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
         hubspot = HubSpotClient(settings.hubspot_token)
     claude = claude_client(use_ai)
     budget = Budget(store, settings.daily_budget_usd)
-    pipeline = build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget, sleep=sleep)
+    pipeline = build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget, sleep=sleep,
+                              store=store)
     app = create_app(settings, pipeline, store)
     app.include_router(create_router(
         settings, store, hubspot, pipeline,
@@ -125,6 +129,8 @@ def claude_client(use_ai: bool) -> anthropic.Anthropic | None:
 def build_pipeline(
     settings: Settings, hubspot: HubSpotClient, *, use_ai: bool,
     sleep: Callable[[float], None] = time.sleep, budget: Budget | None = None,
+    store: Store | None = None,
 ) -> LeadPipeline:
     return LeadPipeline(hubspot, Qualifier(claude_client(use_ai), settings.model, budget),
-                        pipeline=settings.pipeline, deal_stage=settings.deal_stage, sleep=sleep)
+                        pipeline=settings.pipeline, deal_stage=settings.deal_stage, sleep=sleep,
+                        store=store)

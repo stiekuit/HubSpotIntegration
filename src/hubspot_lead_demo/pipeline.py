@@ -2,6 +2,7 @@
 
 import html
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from typing import Any
 from .hubspot import HubSpotClient
 from .models import Lead, Qualification, SyncResult
 from .qualifier import Qualifier
+from .store import Store
 
 log = logging.getLogger(__name__)
 
@@ -37,12 +39,15 @@ class LeadPipeline:
     def __init__(
         self, hubspot: HubSpotClient, qualifier: Qualifier, *, pipeline: str,
         deal_stage: str = "", sleep: Callable[[float], None] = time.sleep,
+        store: Store | None = None,
     ) -> None:
         self._hubspot = hubspot
         self._qualifier = qualifier
         self._pipeline = pipeline
         self._deal_stage = deal_stage
         self._sleep = sleep
+        self._store = store
+        self._locks = [threading.Lock() for _ in range(64)]
 
     def setup(self) -> list[str]:
         """Create the custom properties. Returns the ones that were missing."""
@@ -53,10 +58,20 @@ class LeadPipeline:
         ]
 
     def process(self, lead: Lead) -> SyncResult:
+        """Score and save one lead. A second click waits, then finds the lead already done.
+
+        The lock covers one running copy of the app, not several.
+        """
+        with self._locks[hash(lead.lead_id) % len(self._locks)]:
+            return self._process(lead)
+
+    def _process(self, lead: Lead) -> SyncResult:
         """Every step can be repeated. ai_last_lead_id is written last, as the done mark."""
         hs = self._hubspot
         known = hs.get("contacts", lead.email, ["ai_last_lead_id"], id_property="email")
         if known and known["properties"].get("ai_last_lead_id") == lead.lead_id:
+            if first := self._store.score(lead.lead_id) if self._store else None:
+                return first.model_copy(update={"already_processed": True})
             return SyncResult(lead_id=lead.lead_id, contact_id=known["id"],
                               contact_created=False, already_processed=True)
 
@@ -91,10 +106,13 @@ class LeadPipeline:
 
         hs.update("contacts", contact_id, {"ai_last_lead_id": lead.lead_id})
         log.info("lead %s: %s (%s)", lead.lead_id, q.tier, q.score)
-        return SyncResult(
+        result = SyncResult(
             lead_id=lead.lead_id, contact_id=contact_id, contact_created=created,
             company_id=company_id, deal_id=deal_id, deal_created=deal_created, qualification=q,
         )
+        if self._store:
+            self._store.save_score(result)
+        return result
 
     def _company(self, lead: Lead, contact_id: str) -> str | None:
         """Use the company that HubSpot has or is about to make. Create one only if none comes."""

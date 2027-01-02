@@ -4,6 +4,8 @@ these tests show what the code does with an answer, not how good Claude's answer
 import json
 import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ from hubspot_lead_demo.fake_hubspot import FakeHubSpot
 from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.knowledge import Library
 from hubspot_lead_demo.models import Assessment
+from hubspot_lead_demo.pages import EXAMPLES
 from hubspot_lead_demo.qualifier import Qualifier
 from hubspot_lead_demo.reactivation import (
     ApprovalError,
@@ -358,17 +361,43 @@ def test_no_configured_password_lets_nobody_in(hubspot, tmp_path, monkeypatch):
 
 def test_scoring_page(web):
     t = token(web)
-    form = {"token": t, "email": "Ann@shop.example", "job_title": "Owner",
+    form = {"token": t, "email": "Ann@shop.example.com", "job_title": "Owner",
             "message": "Budget is approved, we need a quote <b>this month</b>"}
     page = web.post("/score", data=form).text
     assert "9 x 4 = 36" in page and "82" in page and "Hot" in page and "created" in page
     assert "<b>this month" not in page
-    assert "Already processed" in web.post("/score", data=form).text
+    again = web.post("/score", data=form).text
+    assert "Already scored" in again and "9 x 4 = 36" in again and "82" in again
     assert "Check the email" in web.post("/score", data={**form, "email": "nope"}).text
     assert "address is personal" in web.post("/score", data={**form, "email": "a@gmail.com"}).text
     assert web.post("/score", data={**form, "token": ""}).status_code == 403
     assert "essay" in web.get("/score?example=2").text
     assert web.get("/score?example=-9").status_code == 200
+
+
+def test_examples_are_accepted_and_a_refused_address_says_so(web):
+    form = {"token": token(web), "job_title": "", "message": "We need a quote"}
+    for _, email, *_ in EXAMPLES:
+        assert "created" in web.post("/score", data={**form, "email": email}).text
+    page = web.post("/score", data={**form, "email": "ann@shop.example"}).text
+    assert "HubSpot refused these details" in page and "safe to try again" not in page
+
+
+def test_overlapping_searches_draft_each_account_once(web, monkeypatch):
+    written = []
+
+    def slow(account, library):
+        time.sleep(0.1)
+        written.append(account.name)
+        return Draft(**GOOD)
+
+    monkeypatch.setattr("hubspot_lead_demo.reactivation.draft_with_rules", slow)
+    form = {"token": token(web)}
+    with ThreadPoolExecutor(2) as pool:
+        pages = [a.text for a in pool.map(lambda _: web.post("/find", data=form), range(2))]
+    assert len(written) == 2
+    assert sum("New drafts are ready" in p for p in pages) == 1
+    assert sum("drafts below are waiting" in p for p in pages) == 1
 
 
 def test_results_page_never_invents_numbers_for_claude(web, monkeypatch, tmp_path):
