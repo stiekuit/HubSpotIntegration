@@ -69,9 +69,11 @@ class LeadPipeline:
         """Every step can be repeated. ai_last_lead_id is written last, as the done mark."""
         hs = self._hubspot
         known = hs.get("contacts", lead.email, ["ai_last_lead_id"], id_property="email")
+        first = self._store.score(lead.lead_id) if known and self._store else None
+        # HubSpot remembers only the contact's newest lead. Our own record knows the older ones.
+        if known and first and first.contact_id == str(known["id"]):
+            return first.model_copy(update={"already_processed": True})
         if known and known["properties"].get("ai_last_lead_id") == lead.lead_id:
-            if first := self._store.score(lead.lead_id) if self._store else None:
-                return first.model_copy(update={"already_processed": True})
             return SyncResult(lead_id=lead.lead_id, contact_id=known["id"],
                               contact_created=False, already_processed=True)
 

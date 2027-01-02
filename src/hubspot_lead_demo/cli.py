@@ -177,7 +177,7 @@ def run_server(settings: Settings, use_ai: bool, port: int) -> None:
     if not settings.admin_password:
         settings = replace(settings, admin_password=secrets.token_urlsafe(12))
         print(f"Password for this run: {settings.admin_password}")
-    print(f"Open http://127.0.0.1:{port} and sign in as admin. Press Ctrl+C to stop.")
+    print(f"Open http://127.0.0.1:{port} and sign in with your name. Press Ctrl+C to stop.")
     uvicorn.run(build_service(settings, use_ai=use_ai), host="127.0.0.1", port=port)
 
 

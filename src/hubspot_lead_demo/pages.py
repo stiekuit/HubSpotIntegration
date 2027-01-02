@@ -331,7 +331,8 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
             '<button class="danger" name="action" value="delete" formnovalidate>Yes, delete it'
             "</button></details></div>"
             '<p class="soft small">Rejecting leaves the account alone for 180 days. Deleting lets '
-            "it be found again.</p></form>")
+            "it be found again. Changes that are not saved are lost when you use a button "
+            "on another draft.</p></form>")
     if cards:
         parts.append(f'<div class="two">{"".join(cards)}</div>')
     if done:

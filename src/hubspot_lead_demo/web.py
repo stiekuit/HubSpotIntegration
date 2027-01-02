@@ -187,7 +187,7 @@ def create_router(
             log.error("search for quiet accounts failed: %s", error)
             return back(problem="hubspot")
         if any(s.queued for s in report.suggestions):
-            return back(done="found")
+            return back(done="more" if report.not_shown else "found")
         if store.drafts(waiting=True, limit=1):
             return back(done="waiting")
         return back(done="explained" if report.skipped else "none")
@@ -241,10 +241,12 @@ def create_router(
     return router
 
 
-SEARCHED = ("found", "waiting", "explained", "none")
+SEARCHED = ("found", "more", "waiting", "explained", "none")
 # The address carries only a code, so a link can't put its own words on the page.
 NOTICES = {
     "found": "New drafts are ready below.",
+    "more": "New drafts are ready below. More accounts are quiet, so search again for the next "
+            "ones.",
     "waiting": "The search worked, and nothing new needs a draft. The drafts below are waiting "
                "for you.",
     "explained": "The search worked, and nothing new needs a draft. The list below says why each "
@@ -259,5 +261,6 @@ NOTICES = {
     "refused": "HubSpot refused these details, so trying them again will not help. Check that the "
                "email address is real, or ends in .example.com for a test.",
     "handled": "Someone already handled this draft, or is doing it now.",
+    "changed": "Not approved, because something changed in HubSpot. The draft below says what.",
     "empty": "The subject and message can't be empty.",
 }

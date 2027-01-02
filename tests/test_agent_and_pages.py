@@ -27,8 +27,9 @@ from hubspot_lead_demo.evaluate import score_leads, write_drafts
 from hubspot_lead_demo.fake_hubspot import FakeHubSpot
 from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.knowledge import Library
-from hubspot_lead_demo.models import Assessment
+from hubspot_lead_demo.models import Assessment, Lead
 from hubspot_lead_demo.pages import EXAMPLES
+from hubspot_lead_demo.pipeline import LeadPipeline
 from hubspot_lead_demo.qualifier import Qualifier
 from hubspot_lead_demo.reactivation import (
     ApprovalError,
@@ -309,6 +310,37 @@ def test_saved_edits_wait_and_count_as_edited(queued, hubspot, store):
     assert store.decisions(NOW - timedelta(days=1))["rules"]["edited"] == 1
     assert not store.edit(i, "Too", "late") and not store.delete(i)
     assert store.draft(i)["subject"] == "New"
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda c, company, deal: c.update(hs_email_optout="true"), "unsubscribed"),
+    (lambda c, company, deal: c.update(hs_email_hard_bounce_reason_enum="OTHER"), "bounced"),
+    (lambda c, company, deal: c.update(email="new@harbourfoods.example.com"), "another email"),
+    (lambda c, company, deal: company.update(notes_last_contacted="2099-01-01T00:00:00Z"),
+     "has contacted"),
+    (lambda c, company, deal: deal.update(hs_is_closed="false"), "open deal")])
+def test_approval_stops_when_the_account_has_changed(queued, hubspot, store, fake, change, why):
+    d = queued[0]
+    company = d["company_id"]
+    deal = hubspot.linked_ids("companies", company, "deals")[0]
+    change(*(fake.records[kind][i]["properties"] for kind, i in (
+        ("contacts", d["contact_id"]), ("companies", company), ("deals", deal))))
+    with pytest.raises(ApprovalError, match="changed"):
+        approve(hubspot, store, d["id"], subject="Mine", message="Edited", who="mia")
+    now = store.draft(d["id"])
+    assert now["status"] == "pending" and why in now["problem"] and now["subject"] == "Mine"
+    assert not fake.records.get("tasks")
+
+
+def test_an_older_enquiry_sent_again_is_still_known(hubspot, fake, store):
+    pipeline = LeadPipeline(hubspot, Qualifier(None, "m"), pipeline="default", store=store,
+                            sleep=lambda _: None)
+    first, second = (Lead(email="ana@acme.example.com", message=m) for m in ("One", "Two"))
+    pipeline.process(first)
+    pipeline.process(second)
+    notes = len(fake.records["notes"])
+    assert pipeline.process(first).already_processed
+    assert len(fake.records["notes"]) == notes
 
 
 def test_deleted_draft_lets_the_account_be_found_again(queued, hubspot, store):
@@ -636,3 +668,10 @@ def test_env_file_does_not_override(tmp_path, monkeypatch):
     assert (os.environ["A_TEST"], os.environ["B_TEST"]) == ("shell", "x=y")
     assert "C_TEST" not in os.environ
     del os.environ["B_TEST"]
+
+
+def test_search_says_when_more_accounts_are_quiet(web, monkeypatch):
+    monkeypatch.setattr("hubspot_lead_demo.web.PER_CLICK", 1)
+    form = {"token": token(web)}
+    assert "More accounts are quiet" in web.post("/find", data=form).text
+    assert "More accounts are quiet" not in web.post("/find", data=form).text

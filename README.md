@@ -111,8 +111,12 @@ The weights and limits are starting values, not tuned on real leads.
    Without Claude, a template does it.
 5. **Hand over:** on the approval page, a person edits, approves, rejects or deletes each
    draft, and an approved one becomes an email task in HubSpot. Edits can be saved for later.
-   A rejected account is left alone for 180 days; a deleted draft lets it be found again. The command does the same without the page:
-   `--save` creates the tasks, and without it you only see a preview.
+   A rejected account is left alone for 180 days; a deleted draft lets it be found again.
+   Approval looks at HubSpot again, and stops when the contact has unsubscribed, someone has been
+   in touch, or a deal has opened since the draft was written.
+
+The command does not use the page: `--save` creates the tasks straight away, marked as unchecked
+drafts, and without it you only see a preview.
 
 It never sends an email. A salesperson checks the draft and decides.
 
@@ -141,8 +145,8 @@ Costs are estimates: tokens used times list price.
 
 ## Running it
 
-- **Control:** a draft reaches HubSpot only after a signed-in person approves it. A
-  scored enquiry is written at once, as it would be from a website form. The
+- **Control:** on the web page, a draft reaches HubSpot only after a signed-in person approves it.
+  A scored enquiry is written at once, as it would be from a website form. The
   name typed at sign-in is saved with the decision. Two people approving the same draft create one
   task.
 - **Cost:** every AI run is logged with tokens, cost, time and errors. At `DAILY_AI_BUDGET_USD`
