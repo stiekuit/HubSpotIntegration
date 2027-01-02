@@ -56,7 +56,9 @@ SCHEMA = [
 ]
 # Added after the first version. A database made before then gets them when the app starts.
 ADDED = {"kind": "'reconnect'", "lead_id": "''", "deal_id": "''", "enquiry": "''",
-         "reject_reason": "''", "cleared": "''"}
+         "reject_reason": "''", "cleared": "''",
+         # When sending began, when it worked, and the mail service's id
+         "send_started": "''", "sent_at": "''", "mail_id": "''"}
 INDEXES = [
     "DROP INDEX IF EXISTS one_open_draft",
     # Two people pressing the button at once must not queue the same company twice.
@@ -214,7 +216,7 @@ class Store:
 
     def last_draft(self, company_id: str, since: datetime) -> Row | None:
         """The newest reconnect draft that is still open, or was decided since then."""
-        rows = self._all("""SELECT status, task_id FROM drafts
+        rows = self._all("""SELECT status, task_id, mail_id FROM drafts
             WHERE kind = 'reconnect' AND company_id = ?
             AND (status IN ('pending', 'approving') OR updated_at >= ?)
             ORDER BY created_at DESC LIMIT 1""", company_id, stamp(since))
@@ -235,13 +237,35 @@ class Store:
         return json.loads(rows[0]["skipped"]) if rows else []
 
     def claim(self, draft_id: str, subject: str, message: str, who: str, stale: datetime) -> bool:
-        """Take a draft for approval. Only one caller wins. A claim that died can be retaken."""
+        """Take a draft for approval. Only one caller wins. A claim that died can be retaken.
+        Once sending has begun, the text stays as it was, and so does the name once it is sent."""
         with self._connect() as run:
-            done = run("""UPDATE drafts SET status = 'approving', subject = ?, message = ?,
-                decided_by = ?, updated_at = ?, problem = '' WHERE id = ?
+            done = run("""UPDATE drafts SET status = 'approving',
+                subject = CASE WHEN send_started = '' THEN ? ELSE subject END,
+                message = CASE WHEN send_started = '' THEN ? ELSE message END,
+                decided_by = CASE WHEN sent_at = '' THEN ? ELSE decided_by END,
+                updated_at = ?, problem = '' WHERE id = ?
                 AND (status = 'pending' OR (status = 'approving' AND updated_at < ?))""",
                 subject, message, who, stamp(), draft_id, stamp(stale))
             return bool(done.rowcount == 1)
+
+    def start_sending(self, draft: Row) -> bool:
+        """Noted before the email goes, so that a crash can't hide it. False when someone else
+        took the draft over and changed the text."""
+        with self._connect() as run:
+            done = run("""UPDATE drafts SET send_started = ? WHERE id = ? AND status = 'approving'
+                AND sent_at = '' AND subject = ? AND message = ?""",
+                draft["send_started"] or stamp(), draft["id"], draft["subject"], draft["message"])
+            return bool(done.rowcount == 1)
+
+    def not_sent(self, draft_id: str) -> None:
+        with self._connect() as run:
+            run("UPDATE drafts SET send_started = '' WHERE id = ? AND sent_at = ''", draft_id)
+
+    def sent(self, draft_id: str, mail_id: str) -> None:
+        with self._connect() as run:
+            run("UPDATE drafts SET sent_at = ?, mail_id = ? WHERE id = ? AND sent_at = ''",
+                stamp(), mail_id, draft_id)
 
     def approved(self, draft_id: str, task_id: str) -> None:
         with self._connect() as run:
@@ -258,19 +282,22 @@ class Store:
         """Keep a person's changes while the draft goes on waiting."""
         with self._connect() as run:
             done = run("""UPDATE drafts SET subject = ?, message = ?, updated_at = ?
-                WHERE id = ? AND status = 'pending'""", subject, message, stamp(), draft_id)
+                WHERE id = ? AND status = 'pending' AND send_started = ''""",
+                subject, message, stamp(), draft_id)
             return bool(done.rowcount == 1)
 
     def delete(self, draft_id: str) -> bool:
-        """Remove a waiting draft. Unlike a rejection, it does not keep the account out."""
+        """Remove a waiting draft, unless its email may have gone. Unlike a rejection,
+        it does not keep the account out."""
         with self._connect() as run:
-            done = run("DELETE FROM drafts WHERE id = ? AND status = 'pending'", draft_id)
+            done = run("""DELETE FROM drafts WHERE id = ? AND status = 'pending'
+                AND send_started = ''""", draft_id)
             return bool(done.rowcount == 1)
 
     def reject(self, draft_id: str, who: str, reason: str = "") -> bool:
         with self._connect() as run:
             done = run("""UPDATE drafts SET status = 'rejected', decided_by = ?, updated_at = ?,
-                reject_reason = ? WHERE id = ? AND status = 'pending'""",
+                reject_reason = ? WHERE id = ? AND status = 'pending' AND sent_at = ''""",
                 who, stamp(), reason, draft_id)
             return bool(done.rowcount == 1)
 
@@ -288,8 +315,11 @@ class Store:
         old = stamp(now - timedelta(days=days))
         with self._connect() as run:
             gone = run("""DELETE FROM drafts WHERE updated_at < ? AND cleared = ''
-                AND (kind = 'reply' OR status IN ('pending', 'approving'))""", old).rowcount
-            gone += run("""UPDATE drafts SET cleared = 'yes', company_name = '', contact_id = '',
+                AND (kind = 'reply' OR (status <> 'approved' AND status <> 'rejected'
+                     AND send_started = ''))""", old).rowcount
+            gone += run("""UPDATE drafts SET cleared = 'yes',
+                status = CASE WHEN status = 'approved' THEN status ELSE 'rejected' END,
+                company_name = '', contact_id = '',
                 contact_email = '', owner_id = '', reason = '', sources = '[]', subject = '',
                 message = '', original = '[]', decided_by = '', problem = '', enquiry = '',
                 reject_reason = '' WHERE updated_at < ? AND cleared = ''""", old).rowcount

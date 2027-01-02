@@ -75,7 +75,7 @@ def test_reviewer_decides_but_does_not_manage(web):  # noqa: F811
     draft = re.search(r'action="(/drafts/\w+)"', page)[1]
     page = reviewer.post(draft, data={**form, "action": "approve", "subject": "S",
                                       "message": "M"}).text
-    assert "The task is in HubSpot" in page and ">Mia</td>" in page
+    assert "no email left this demo" in page and ">Mia</td>" in page
     assert "Start the demo again</button>" not in page
     for path in ("/reset", "/settings/people", "/settings/alerts", "/settings/drafts"):
         assert reviewer.post(path, data=form).status_code == 403

@@ -7,8 +7,9 @@ enquiry Claude also drafts a reply.
 It also works on the customers you already have: it finds accounts that went quiet, works out a
 reason to get in touch, and drafts a message.
 
-A person approves each draft on a web page, and only then it becomes a HubSpot task. The app never
-emails a customer.
+A person approves each draft on a web page, and only then it is emailed to the customer, once, with a
+record in HubSpot. Sending is off until you set it up: approved drafts then become HubSpot tasks. The
+demo with made-up accounts only simulates it.
 
 ## Try it in two minutes, with no accounts
 
@@ -58,7 +59,7 @@ flowchart LR
   P -->|hot, warm or open deal| A[Claude agent drafts a reply]
   A <-->|search_case_studies| K[Case studies]
   A --> V[Checks in code, then a person approves]
-  V --> T[HubSpot task]
+  V -->|approved| T[One email, and a record in HubSpot]
   H -->|signed webhook| W[Signature check and log]
 ```
 
@@ -71,7 +72,7 @@ flowchart LR
   V -->|reasons| A
   V -->|passed| D[(Database: waiting drafts)]
   D --> P[A person edits, approves, rejects or deletes]
-  P -->|approved| T[HubSpot task]
+  P -->|approved| T[One email, and a record in HubSpot]
 ```
 
 | File in `src/hubspot_lead_demo` | What it does |
@@ -81,7 +82,8 @@ flowchart LR
 | `pipeline.py` | The steps for one lead, and the custom properties |
 | `replies.py` | Drafts a reply to a promising enquiry |
 | `reactivation.py` | Finds quiet accounts and drafts a message to each |
-| `handover.py` | Turns an approved draft into one HubSpot task, after a last check |
+| `handover.py` | Sends an approved draft once after a last check, and saves it as a HubSpot task |
+| `outbox.py` | The email to the customer, real or simulated |
 | `agent.py` | Claude looks things up, drafts, and corrects the draft when a check fails |
 | `knowledge.py`, `case_studies/` | Keyword search (BM25) over six made-up case studies |
 | `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
@@ -114,7 +116,7 @@ that deal. While it is open, the contact keeps its highest score.
 A hot or warm enquiry, or any enquiry from someone with an open deal, gets a drafted reply on the
 **Review drafts** page. Claude can search the case studies, and the same checks in code apply as
 below. Without Claude, a template is used. A person edits, approves, rejects or deletes the reply.
-An approved one becomes a HubSpot task, linked to the contact, company and deal, for the owner of
+An approved one is emailed, and a finished HubSpot task holds its text, linked to the contact, company and deal, for the owner of
 the contact or company. Approval stops when someone has already been in touch, or the deal is
 closed.
 
@@ -131,7 +133,7 @@ closed.
    never looked up, and quoted internal notes. A draft that fails goes back with the reasons.
    Without Claude, a template does it.
 5. **Hand over:** on the approval page, a person edits, approves, rejects or deletes each
-   draft, and an approved one becomes an email task in HubSpot. Edits can be saved for later.
+   draft, and an approved one is emailed and recorded as a finished task in HubSpot. Edits can be saved for later.
    A rejected account is left alone for 180 days; a deleted draft lets it be found again.
    Approval looks at HubSpot again, and stops when the contact has unsubscribed, someone has been
    in touch, or a deal has opened since the draft was written.
@@ -139,7 +141,21 @@ closed.
 The command does not use the page: `--save` creates the tasks straight away, marked as unchecked
 drafts, and without it you only see a preview.
 
-It never sends an email. A salesperson checks the draft and decides.
+## Sending an approved draft
+
+Approving sends the email when `RESEND_API_KEY`, `EMAIL_FROM` and `EMAIL_REPLY_TO` are set. Without
+them, approving saves an open task, and the salesperson sends the email.
+
+- **Who never gets one:** anyone who unsubscribed in HubSpot, whose address bounced, or who was
+  contacted since the draft was written. HubSpot is checked at the moment of approval.
+- **Once only:** the draft is marked before the email goes, and its id goes along, so Resend ignores
+  a repeat within 24 hours. After that, a send with an unclear result is not repeated.
+- **If sending fails:** the draft keeps waiting and says why. If HubSpot fails after the email has
+  gone, trying again only saves the record.
+- **Added by code:** the sender's name, and for quiet accounts a line on how to hear no more. The
+  approver sees both.
+- **Simulated:** with `SIMULATED=1` or `serve --simulated`, no email can leave. In a real HubSpot
+  account, made-up addresses such as `.example.com` are not emailed either.
 
 ## Does Claude beat the rules?
 
@@ -166,7 +182,7 @@ Costs are estimates: tokens used times list price.
 
 ## Running it
 
-- **Control:** on the web page, a draft reaches HubSpot only after a signed-in person approves it.
+- **Control:** on the web page, a draft reaches HubSpot or a customer only after a signed-in person approves it.
   A scored enquiry is written at once, as it would be from a website form. The
   name of the person who signed in is saved with the decision. Two people approving the same draft create one
   task.
@@ -200,7 +216,8 @@ Costs are estimates: tokens used times list price.
 | The model scores, code decides | The rules can be read, tested and changed without touching a prompt |
 | The enquiry is treated as untrusted | A visitor can type instructions. Scoring has no tools, and its reply must fit a fixed format. An enquiry could still sway its own score |
 | Name and email fields are not sent to Claude | They aren't needed for scoring. Anything typed in the message itself is sent |
-| Drafts become tasks, never emails | A wrong message to a past customer costs more than a minute of checking |
+| Only an approval sends an email | A wrong message to a past customer costs more than a minute of checking |
+| The email goes before the HubSpot record | A missing record can be added later. An email can't be taken back or safely guessed |
 | "Quiet" uses HubSpot's Last Contacted date | By HubSpot's definition it ignores notes and tasks, so the demo's own records don't reset it |
 | Deal history goes to Claude without the contact's name and email | They aren't needed for the draft. Code adds the greeting. Company and deal names, lost reasons and notes are sent |
 | Notes are cleaned before Claude sees them | Email addresses, phone numbers and the contact's first name are removed. Other personal details typed into a note are not recognised |
@@ -212,6 +229,10 @@ Costs are estimates: tokens used times list price.
 
 ## Known limits
 
+- Answers go to the mailbox in `EMAIL_REPLY_TO`. Neither they nor the sent email count as contact in
+  HubSpot's Last Contacted date, and bounces are not written back to HubSpot.
+- A request to hear no more must be set in HubSpot by a person.
+- Sending to customers has only run against a simulated mail service so far.
 - An account looks quiet if nobody logged their calls and emails in HubSpot.
 - Reasons come only from deals, notes and case studies. It doesn't look for outside news.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.

@@ -12,10 +12,10 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .config import Settings
+from .outbox import ADDRESS, RESEND
 from .store import Store, stamp
 
 log = logging.getLogger(__name__)
-RESEND = "https://api.resend.com/emails"
 MAX_RECIPIENTS = 5
 KINDS = {
     "failed": "Claude failed, and the rules took over",
@@ -40,7 +40,7 @@ class Choices(BaseModel):
     @field_validator("recipients")
     @classmethod
     def _addresses(cls, value: list[str]) -> list[str]:
-        if any(not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", v) for v in value):
+        if any(not ADDRESS.fullmatch(v) for v in value):
             raise ValueError("not a valid email address")
         return list(dict.fromkeys(value))
 

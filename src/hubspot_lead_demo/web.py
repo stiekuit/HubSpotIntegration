@@ -23,6 +23,7 @@ from .evaluate import claude_run, load, score_leads
 from .handover import ApprovalError, approve
 from .hubspot import HubSpotClient, HubSpotError
 from .models import Lead, SyncResult
+from .outbox import SIMULATED, TEST_ADDRESS, Outbox
 from .people import MAX_PASSWORD, MIN_PASSWORD, OWNER, ROLES, People, Person, hash_password, tidy
 from .pipeline import LeadPipeline
 from .reactivation import Reactivator
@@ -49,7 +50,8 @@ HEADERS = {
 def create_router(
     settings: Settings, store: Store, hubspot: HubSpotClient,
     pipeline: LeadPipeline, reactivator: Callable[[], Reactivator], *,
-    alerts: Alerts | None = None, reset: Callable[[], None] | None = None,
+    alerts: Alerts | None = None, outbox: Outbox | None = None,
+    reset: Callable[[], None] | None = None,
 ) -> APIRouter:
     """reset is only given when HubSpot is simulated. It puts the made-up accounts back."""
     router = APIRouter()
@@ -58,6 +60,8 @@ def create_router(
 
     people = People(store, settings.admin_password)
     alerts = alerts or Alerts(settings, store)
+    # A simulated HubSpot can never lead to a real email, whatever the settings say.
+    outbox = Outbox(settings, simulated=True) if simulated else outbox or Outbox(settings)
     session_key = store.session_key().encode()
 
     def sign(purpose: str, *text: str) -> str:
@@ -154,8 +158,8 @@ def create_router(
     @router.get("/")
     def start(who: User) -> HTMLResponse:
         return show(who, "/", "AI reads the CRM. Code sets the rules. A person presses send.",
-                    "Two working flows on HubSpot. Each one shows its reasons, and neither emails "
-                    "a customer by itself.", pages.start())
+                    "Two working flows on HubSpot. Each one shows its reasons, and no customer "
+                    "gets an email before a person approves it.", pages.start(outbox))
 
     def score_page(who: Person, fields: dict[str, str], result: SyncResult | None = None,
                    problem: str = "") -> HTMLResponse:
@@ -204,12 +208,12 @@ def create_router(
         store.clear_old(days)  # also here, for a service without the daily job
         body = pages.drafts(store.drafts(waiting=True), store.drafts(waiting=False, limit=10),
                             form_token(who), NOTICES.get(done, ""), NOTICES.get(problem, ""),
-                            can_act=who.may("reviewer"), draft_days=days,
+                            can_act=who.may("reviewer"), draft_days=days, outbox=outbox,
                             can_reset=simulated and who.may("admin"),
                             left_alone=store.last_search() if done in SEARCHED else None)
         return show(who, "/drafts", "Review the drafts",
-                    "Replies to new enquiries, and messages to accounts that went quiet. Approving "
-                    "saves a task in HubSpot. It never sends the email.", body)
+                    "Replies to new enquiries, and messages to accounts that went quiet. "
+                    + pages.on_approval(outbox), body)
 
     @router.post("/find")
     def find(_: Reviewer, fields: Form) -> RedirectResponse:
@@ -264,12 +268,14 @@ def create_router(
                                                     subject=subject, message=message,
                                                     # Each copy of the hosted demo has its own
                                                     # simulated HubSpot, which a restart empties.
-                                                    recheck=not simulated))
+                                                    recheck=not simulated, outbox=outbox))
         except ApprovalError as error:
-            if error.code == "hubspot":
+            if error.code in ("hubspot", "unrecorded"):
                 await run_in_threadpool(alerts.hubspot_failed, 0)
             return back(problem=error.code)
-        return back(done="approved")
+        draft = await run_in_threadpool(store.draft, draft_id) or {}
+        return back(done={"": "approved", SIMULATED: "simulated", TEST_ADDRESS: "test-address"}
+                    .get(draft.get("mail_id", ""), "sent"))
 
     @router.get("/monitoring")
     def monitoring(who: User) -> HTMLResponse:
@@ -393,6 +399,18 @@ NOTICES = {
     "none": "The search worked, but no account has been quiet for 180 days or more.",
     "reset": "The demo is back at the start.",
     "approved": "Approved. The task is in HubSpot.",
+    "sent": "Approved. The email is on its way, and HubSpot has a record of it.",
+    "simulated": "Approved. Sending is simulated here, so no email left this demo. The record is "
+                 "in the simulated HubSpot.",
+    "test-address": "Approved, but no email was sent, because the address is made up for tests. "
+                    "The record in HubSpot says so.",
+    "mail": "Not sent. The draft below says why.",
+    "unclear": "The mail service gave no clear answer, so the email may have gone. Try again "
+               "within a day: that can't send it twice.",
+    "too-late": "An earlier try may have sent this email. Look in the mail service before you "
+                "write to this customer again.",
+    "unrecorded": "The email is done, but HubSpot did not save the record. Trying again sends no "
+                  "second email.",
     "saved": "Your changes are saved. The draft is still waiting, and nothing went to HubSpot.",
     "deleted": "Deleted. Find quiet accounts can draft for this account again.",
     "rejected": "Rejected. This account is left alone for 180 days.",
