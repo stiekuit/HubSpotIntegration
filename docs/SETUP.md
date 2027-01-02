@@ -83,7 +83,8 @@ draft, and approve it. The task appears in HubSpot. **Score an enquiry** writes 
 company, deal and note to HubSpot too. Cost and failures are under **Monitor runs**.
 
 An account that already has a reconnect task is left out for 180 days. To repeat this with the
-`seed` accounts, delete their tasks in HubSpot first.
+`seed` accounts, delete their tasks in HubSpot first. The page lists the accounts it left alone and
+why. An account whose draft you rejected stays out for 180 days.
 
 ## 7. Compare Claude with the rules
 

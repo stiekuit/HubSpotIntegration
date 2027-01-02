@@ -164,7 +164,8 @@ def create_router(
     def drafts(_: User, done: str = "", problem: str = "") -> HTMLResponse:
         body = pages.drafts(store.drafts(waiting=True), store.drafts(waiting=False, limit=10),
                             form_token, NOTICES.get(done, ""), NOTICES.get(problem, ""),
-                            can_reset=simulated)
+                            can_reset=simulated,
+                            left_alone=store.last_search() if done in SEARCHED else None)
         return show("/drafts", "Review the drafts",
                     "These accounts have been quiet for 180 days or more. Approving saves a task "
                     "in HubSpot. It never sends the email.", body)
@@ -175,12 +176,15 @@ def create_router(
             # A second press waits, then skips the accounts that the first one drafted for.
             with searching:
                 report = reactivator().run(limit=PER_CLICK, queue=True)
+                store.save_search([s.model_dump() for s in report.skipped])
         except HubSpotError as error:
             log.error("search for quiet accounts failed: %s", error)
             return back(problem="hubspot")
         if any(s.queued for s in report.suggestions):
             return back(done="found")
-        return back(done="waiting" if store.drafts(waiting=True, limit=1) else "none")
+        if store.drafts(waiting=True, limit=1):
+            return back(done="waiting")
+        return back(done="explained" if report.skipped else "none")
 
     if reset:
         @router.post("/reset")
@@ -221,12 +225,15 @@ def create_router(
     return router
 
 
+SEARCHED = ("found", "waiting", "explained", "none")
 # The address carries only a code, so a link can't put its own words on the page.
 NOTICES = {
     "found": "New drafts are ready below.",
-    "waiting": "Nothing more to add. The drafts below are waiting for you.",
-    "none": "No new account has been quiet for 180 days or more. Accounts whose draft was "
-            "approved or rejected in that time are left out.",
+    "waiting": "The search worked, and nothing new needs a draft. The drafts below are waiting "
+               "for you.",
+    "explained": "The search worked, and nothing new needs a draft. The list below says why each "
+               "account was left alone.",
+    "none": "The search worked, but no account has been quiet for 180 days or more.",
     "reset": "The demo is back at the start.",
     "approved": "Approved. The task is in HubSpot.",
     "rejected": "Rejected. This account is left alone for 180 days.",

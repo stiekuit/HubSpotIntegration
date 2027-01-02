@@ -434,11 +434,32 @@ def test_the_whole_visit(web):
     assert "The task is in HubSpot" in page and "approved" in page
     page = web.post(f"/drafts/{second}", data={"token": t, "action": "reject"}).text
     assert "No drafts are waiting" in page
-    assert "No new account" in web.post("/find", data={"token": t}).text
+    page = web.post("/find", data={"token": t}).text
+    assert "The search worked" in page and "Start the demo again at the end" in page
+    assert "<b>Harbour Foods</b> already has a recent reconnect task." in page
+    assert "<b>Ridgeway College</b> had a draft rejected recently." in page
+    assert "left alone</h2>" not in web.get("/drafts").text
     page = web.get("/monitoring").text
     assert "draft a message" in page and "a template" in page
     web.post("/reset", data={"token": t})
     assert "Harbour Foods" in web.post("/find", data={"token": t}).text
+
+
+def test_deleting_the_task_lets_an_account_be_found_again(hubspot, fake, store):
+    def search():
+        return Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+
+    search()
+    for draft in store.drafts(waiting=True):
+        approve(hubspot, store, draft["id"], subject="Hi", message="a", who="mia")
+    assert {s.why for s in search().skipped} == {"already has a recent reconnect task"}
+    gone = next(d["task_id"] for d in store.drafts(waiting=False)
+                if d["company_name"] == "Harbour Foods")
+    del fake.records["tasks"][gone]
+    fake.links = {link for link in fake.links if gone not in link}
+    report = search()
+    assert [s.account.name for s in report.suggestions if s.queued] == ["Harbour Foods"]
+    assert [s.name for s in report.skipped] == ["Ridgeway College"]
 
 
 def test_unedited_approval_counts_as_is(web):

@@ -266,7 +266,8 @@ def _writer(source: str) -> str:
 
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
-           *, can_reset: bool) -> str:
+           *, can_reset: bool, left_alone: list[Row] | None) -> str:
+    """left_alone is only given straight after a search."""
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     parts = []
     if message:
@@ -278,6 +279,14 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         "<button>Find quiet accounts</button>"
         '<span class="soft small">Drafts up to three messages. With Claude this can take a minute.'
         "</span></form>")
+    if left_alone:
+        again = ("To see them drafted again, select Start the demo again at the end of this page."
+                 if can_reset else
+                 "An approved account can be found again once its reconnect task is deleted in "
+                 "HubSpot. A rejected one comes back after 180 days.")
+        items = "".join(f"<li><b>{e(s['name'])}</b> {e(s['why'])}.</li>" for s in left_alone)
+        parts.append(f'<div class="card"><h2>Accounts left alone</h2><ul>{items}</ul>'
+                     f'<p class="soft small">{again}</p></div>')
     if not waiting:
         parts.append('<p class="card">No drafts are waiting.</p>')
     cards = []

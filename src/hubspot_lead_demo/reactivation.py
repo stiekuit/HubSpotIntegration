@@ -196,7 +196,7 @@ class Reactivator:
         last_touch = max(contacted, deals[0].closed) if contacted else deals[0].closed
         if last_touch >= cutoff:
             return None
-        if self._store and (why := self._store.block_reason(company_id, cutoff)):
+        if why := self._decided(company_id, cutoff):
             return Skipped(name=name, why=why)
         if recent_task(hs, company_id, cutoff):
             return Skipped(name=name, why="already has a recent reconnect task")
@@ -209,6 +209,20 @@ class Reactivator:
             contact_id=str(contact["id"]), contact_email=contact["properties"]["email"],
             contact_first_name=contact["properties"].get("firstname") or "",
         )
+
+    def _decided(self, company_id: str, cutoff: datetime) -> str:
+        """What our own records say against another draft now. Empty when nothing does."""
+        draft = self._store.last_draft(company_id, cutoff) if self._store else None
+        if not draft:
+            return ""
+        if draft["status"] == "rejected":
+            return "had a draft rejected recently"
+        if draft["status"] != "approved":
+            return "has a draft waiting for approval"
+        # Someone who deletes the task in HubSpot wants the account to be found again.
+        if self._hubspot.get("tasks", draft["task_id"], ["hs_task_subject"]):
+            return "already has a recent reconnect task"
+        return ""
 
     def _contact(self, company_id: str) -> Json | None:
         """The most recently contacted person who has not unsubscribed or bounced."""
