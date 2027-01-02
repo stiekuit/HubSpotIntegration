@@ -148,7 +148,8 @@ visitors see made-up accounts, and no HubSpot key is needed.
 
 1. Create a PostgreSQL database, for example with Neon or Supabase, and copy its connection
    address. On Supabase, use the **Transaction pooler** address.
-2. In Vercel, import this repository as a new project and keep the detected settings.
+2. In Vercel, import this repository as a new project and keep the detected settings. If Vercel
+   can't be given access to the repository, deploy a folder with the four files below instead.
 3. Before the first deployment, add these environment variables:
 
 | Name | Value |
@@ -165,6 +166,34 @@ visitors see made-up accounts, and no HubSpot key is needed.
 To use the real HubSpot account, replace `SIMULATED` with `HUBSPOT_ACCESS_TOKEN`. The tables are
 created on the first start. If a setting is missing, the log names it. Set a spending limit in the
 Claude Console too, as a second stop.
+
+To deploy without connecting Vercel to GitHub, use these four files. Put the full id of the commit
+you want in place of `COMMIT`, and change it to release a new version.
+
+`app.py`
+
+```python
+from fastapi import FastAPI
+
+from hubspot_lead_demo.server import create
+
+app: FastAPI = create()
+```
+
+`requirements.txt`
+
+```text
+fastapi>=0.115
+hubspot-ai-lead-demo @ https://github.com/stiekuit/HubSpotIntegration/archive/COMMIT.zip
+```
+
+`.python-version` holds `3.13`, and `vercel.json` gives each request up to five minutes:
+
+```json
+{ "functions": { "app.py": { "maxDuration": 300 } } }
+```
+
+A changed setting takes effect with the next deployment.
 
 Any host that runs containers works with the same settings, using the `Dockerfile`. To remove the
 site, delete the project and the database.

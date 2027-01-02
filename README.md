@@ -173,7 +173,8 @@ business. Costs are estimates: tokens used times list price.
 - Scoring by rules and template drafts were tested in a HubSpot test account. Claude has not been
   run live yet: its scoring, the agent and its error handling have only run against scripted
   answers in the tests. The pages have only run against the simulated HubSpot.
-- Hosting is prepared, but not tried on a real host. The Docker image has not been built yet.
+- The demo runs online with the simulated HubSpot. It has not run online against a real account, and
+  the Docker image has not been built yet.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
   the same moment can add to that.
 - All users share one password, and wrong attempts are slowed down but not blocked. For production, use the
