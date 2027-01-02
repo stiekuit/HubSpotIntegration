@@ -418,6 +418,12 @@ def test_results_page_never_invents_numbers_for_claude(web, monkeypatch, tmp_pat
     assert "10 of 24" in page and "$0.0060" in page and "<th>Claude" in page
 
 
+def test_sign_out_ends_the_visit(web):
+    assert 'action="/sign-out"' in web.get("/").text
+    assert "Open the demo" in web.post("/sign-out").text
+    assert web.get("/drafts", follow_redirects=False).headers["location"] == "/sign-in"
+
+
 def test_forms_need_the_token(web):
     assert web.post("/find", data={"token": "x"}).status_code == 403
     assert web.post("/reset").status_code == 403
