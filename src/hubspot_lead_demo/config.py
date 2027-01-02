@@ -12,6 +12,8 @@ class Settings:
     hubspot_client_secret: str = field(default="", repr=False)
     leads_api_key: str = field(default="", repr=False)
     admin_password: str = field(default="", repr=False)
+    guest_password: str = field(default="", repr=False)
+    guest_scores_per_minute: int = 2
     database_url: str = field(default="demo.db", repr=False)
     daily_budget_usd: float = 2.0
     public_webhook_url: str = ""
@@ -43,6 +45,9 @@ class Settings:
             hubspot_client_secret=env("HUBSPOT_CLIENT_SECRET", ""),
             leads_api_key=env("LEADS_API_KEY", ""),
             admin_password=env("ADMIN_PASSWORD", ""),
+            guest_password=env("GUEST_PASSWORD", ""),
+            guest_scores_per_minute=int(env("GUEST_SCORES_PER_MINUTE")
+                                        or cls.guest_scores_per_minute),
             database_url=env("DATABASE_URL") or cls.database_url,
             daily_budget_usd=float(env("DAILY_AI_BUDGET_USD") or 2),
             public_webhook_url=env("PUBLIC_WEBHOOK_URL", ""),

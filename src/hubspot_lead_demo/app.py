@@ -16,6 +16,7 @@ from .alerts import Alerts
 from .budget import Budget
 from .config import Settings
 from .fake_hubspot import FakeHubSpot
+from .guest import SHARE, Guest
 from .hubspot import HubSpotClient, HubSpotError
 from .models import Lead, SyncResult
 from .outbox import Outbox
@@ -128,11 +129,16 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
     budget = Budget(store, settings.daily_budget_usd, alerts)
     pipeline = build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget, sleep=sleep,
                               store=store)
+    guest = None
+    # Never with a real HubSpot account: everyone may know this password.
+    if settings.guest_password and settings.simulated:
+        guest = Guest(settings, store, claude,
+                      Budget(store, settings.daily_budget_usd, alerts, share=SHARE))
     app = create_app(settings, pipeline, store, alerts)
     app.include_router(create_router(
         settings, store, hubspot, pipeline,
         lambda: Reactivator(hubspot, claude, settings.model, store=store, budget=budget),
-        alerts=alerts, outbox=Outbox(settings), reset=reset))
+        alerts=alerts, outbox=Outbox(settings), reset=reset, guest=guest))
     return app
 
 

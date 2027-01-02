@@ -89,6 +89,7 @@ flowchart LR
 | `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
 | `store.py` | Database: waiting drafts, decisions and a log of AI runs |
 | `web.py`, `pages.py` | The web pages: scoring, approval, results, monitoring |
+| `guest.py` | The public sign-in and its limits |
 | `charts.py` | The charts on the results and monitoring pages |
 | `evaluate.py`, `eval_cases/` | Test cases that compare Claude with the rules |
 | `app.py`, `server.py`, `webhooks.py` | HTTP service, its hosted version, webhook signature check |
@@ -191,6 +192,9 @@ Costs are estimates: tokens used times list price.
   request, so a new role or a removal counts at once. `admin` with `ADMIN_PASSWORD` always works, so
   nobody can lock everyone out. Each copy of the demo has its own database, so a person added on a PC
   can't sign in to a hosted copy until they are added there too.
+- **Guests:** the demo with made-up accounts can have one public sign-in. Guests look around and score
+  two enquiries per minute between them. They never see what others typed, and nothing of theirs is
+  saved.
 - **Alerts:** under **Settings** an admin picks who gets an email, and for what: Claude failed,
   HubSpot did not answer, spending near the daily limit, a new draft, a draft that waited too long,
   and a daily summary. The same alert repeats only after a set number of hours. Alerts never hold a

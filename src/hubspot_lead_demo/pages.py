@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 
 from . import charts
-from .models import SyncResult
+from .models import Qualification, SyncResult
 from .outbox import NOT_REAL, Outbox
 from .people import Person
 from .store import LEFT_ALONE_DAYS, Row
@@ -207,7 +207,7 @@ EXAMPLES = [
 
 
 def score(fields: dict[str, str], token: str, result: SyncResult | None, problem: str,
-          *, can_act: bool) -> str:
+          *, can_act: bool, guest_side: str = "") -> str:
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     email, first_name, title, message = (fields.get(k, "") for k in FIELDS)
     examples = "".join(f'<a class="button quiet" href="/score?example={n}">{e(x[0])}</a>'
@@ -226,7 +226,9 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
         f'name="message" required maxlength="5000">\n{e(message)}</textarea></div>'
         + ('<div class="row"><button>Score enquiry</button></div>' if can_act else LOOK_ONLY)
         + "</form>")
-    if not result:
+    if guest_side:
+        side = guest_side
+    elif not result:
         side = ('<section class="card" id="result"><h2>No score yet</h2><p class="soft">Press '
                 "Score enquiry to see the marks, the reason and the HubSpot records.</p></section>")
     else:
@@ -240,12 +242,7 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
     return f'<div class="two">{form}{side}</div>'
 
 
-def _scored(email: str, result: SyncResult) -> str:
-    q = result.qualification
-    repeat = ('<p class="note"><b>Already scored.</b> This enquiry was sent before, so nothing new '
-              "was written.</p>") if result.already_processed else ""
-    if not q:
-        return repeat + "<p>The score is on the contact and its note in HubSpot.</p>"
+def _marks(q: Qualification) -> str:
     marks = "".join(
         f'<div class="mark"><span>{name}</span><svg viewBox="0 0 10 1" '
         f'preserveAspectRatio="none" aria-hidden="true"><rect width="{value}" height="1" '
@@ -254,6 +251,38 @@ def _scored(email: str, result: SyncResult) -> str:
         for name, value, weight in (("Fit", q.fit, 4), ("Intent", q.intent, 4),
                                     ("Urgency", q.urgency, 2)))
     by = "Claude" if q.source == "claude" else "keyword rules"
+    return (
+        f'<div class="score"><strong>{q.score}</strong><span class="soft">out of 100</span>'
+        f'<span class="tier {q.tier}">{q.tier.title()}</span></div><div>{marks}</div>'
+        f"<div><h3>Why</h3><p>{e(q.summary)}</p>"
+        f'<p class="soft small">Scored by {by}</p></div>'
+        f"<div><h3>Suggested next step</h3><p>{e(q.next_step)}</p></div>")
+
+
+def guest_score(fields: dict[str, str], token: str, q: Qualification | None, problem: str,
+                per_minute: int) -> str:
+    limit = (f"All guests together can score {per_minute} enquiries per minute." if per_minute
+             else "")
+    if q:
+        then = ("open a deal, and draft a reply for a person to approve" if q.tier != "cold" else
+                "and open no deal, because the enquiry is cold")
+        text = (_marks(q) + "<div><h3>What happens next</h3><p>Nothing you typed was saved. For a "
+                f"reviewer, the app would now write the contact and a note to HubSpot, {then}.</p>"
+                "</div>")
+    else:
+        text = ('<h2>No score yet</h2><p class="soft">Press Score enquiry to see the marks and the '
+                f"reason. Nothing you type is saved. {limit}</p>" if per_minute else
+                "<h2>No score yet</h2>" + LOOK_ONLY)
+    return score(fields, token, None, problem, can_act=bool(per_minute),
+                 guest_side=f'<section class="card" id="result">{text}</section>')
+
+
+def _scored(email: str, result: SyncResult) -> str:
+    q = result.qualification
+    repeat = ('<p class="note"><b>Already scored.</b> This enquiry was sent before, so nothing new '
+              "was written.</p>") if result.already_processed else ""
+    if not q:
+        return repeat + "<p>The score is on the contact and its note in HubSpot.</p>"
     deal = ("None, because the enquiry is cold" if not result.deal_id else
             f"{result.deal_id}, {'created' if result.deal_created else 'already open'}")
     contact = f"{email}, {'created' if result.contact_created else 'updated'}"
@@ -263,11 +292,7 @@ def _scored(email: str, result: SyncResult) -> str:
              '<div><a class="button" href="/drafts">Review the reply</a></div>'
              if result.reply_drafted and not result.already_processed else "")
     return repeat + (
-        f'<div class="score"><strong>{q.score}</strong><span class="soft">out of 100</span>'
-        f'<span class="tier {q.tier}">{q.tier.title()}</span></div><div>{marks}</div>'
-        f"<div><h3>Why</h3><p>{e(q.summary)}</p>"
-        f'<p class="soft small">Scored by {by}</p></div>'
-        f"<div><h3>Suggested next step</h3><p>{e(q.next_step)}</p></div>"
+        _marks(q) +
         "<div><h3>Written to HubSpot</h3>" + _facts([
             ("Contact", contact),
             ("Company", result.company_id or "None, because the address is personal"),
@@ -385,6 +410,14 @@ def _draft(d: Row, hidden: str, can_act: bool, outbox: Outbox) -> str:
         "</button></details>") + "</div>"
         f'<p class="soft small">{on_approval(outbox)} {hint} Changes that are not saved are lost '
         "when you use a button on another draft.</p></form>"))
+
+
+def guest_drafts(rows: list[Row], outbox: Outbox) -> str:
+    """Examples to read. Other people's drafts are not shown to a guest."""
+    replies, quiet = ("".join(_draft(d, "", False, outbox) for d in rows
+                              if (d["kind"] == "reply") == wanted) for wanted in (True, False))
+    return (f'{LOOK_ONLY}<h2>Replies to new enquiries</h2><div class="two">{replies}</div>'
+            f'<h2>Messages to quiet accounts</h2><div class="two">{quiet}</div>')
 
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,

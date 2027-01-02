@@ -7,7 +7,7 @@ from .budget import Budget
 from .claude import Usage
 from .knowledge import Library
 from .models import Lead, Qualification
-from .store import Store
+from .store import Row, Store
 
 
 def reply_with_rules(q: Qualification) -> Draft:
@@ -42,15 +42,21 @@ class Replier:
         self._budget.record("draft a reply", lead.lead_id, bool(draft), usage)
         source = "claude" if draft else "rules"
         draft = draft or reply_with_rules(q)
-        greeting = f"Hi {lead.first_name}," if lead.first_name else "Hello,"
         return self._store.add_draft({
-            "kind": "reply", "lead_id": lead.lead_id, "enquiry": lead.message,
-            "company_id": company_id or "", "deal_id": deal_id, "contact_id": contact_id,
-            "company_name": lead.company or lead.company_domain or lead.email,
-            "contact_email": lead.email, "owner_id": owner_id, "quiet_days": 0, "source": source,
-            "reason": draft.reason, "sources": draft.sources, "subject": draft.subject,
-            "message": f"{greeting}\n\n{draft.message}",
-        })
+            **reply_row(lead, draft, source), "company_id": company_id or "", "deal_id": deal_id,
+            "contact_id": contact_id, "owner_id": owner_id})
+
+
+def reply_row(lead: Lead, draft: Draft, source: str) -> Row:
+    """The reply as plain values, before HubSpot's numbers are added."""
+    greeting = f"Hi {lead.first_name}," if lead.first_name else "Hello,"
+    return {
+        "kind": "reply", "lead_id": lead.lead_id, "enquiry": lead.message,
+        "company_name": lead.company or lead.company_domain or lead.email,
+        "contact_email": lead.email, "quiet_days": 0, "source": source,
+        "reason": draft.reason, "sources": draft.sources, "subject": draft.subject,
+        "message": f"{greeting}\n\n{draft.message}",
+    }
 
 
 def write_reply(client: anthropic.Anthropic, model: str, lead: Lead, library: Library,
