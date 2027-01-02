@@ -34,9 +34,9 @@ hubspot-lead-demo --no-ai reactivate --simulated --save
 pytest
 ```
 
-To see the approval and monitoring pages with made-up accounts, run
-`hubspot-lead-demo --no-ai serve --simulated`, open the address it prints, and sign in with the
-password it prints.
+To see the web pages with made-up accounts, run
+`hubspot-lead-demo --no-ai serve --simulated`, open the address it prints, and sign in with any
+name and the password it prints.
 
 With `ANTHROPIC_API_KEY` set, `hubspot-lead-demo demo` uses Claude for the scoring. `reactivate` uses it for the
 drafts.
@@ -77,7 +77,7 @@ flowchart LR
 | `knowledge.py`, `case_studies/` | Keyword search (BM25) over six made-up case studies |
 | `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
 | `store.py` | Database: waiting drafts, decisions and a log of AI runs |
-| `web.py`, `pages.py` | Approval and monitoring pages |
+| `web.py`, `pages.py` | The web pages: scoring, approval, results, monitoring |
 | `evaluate.py`, `eval_cases/` | Test cases that compare Claude with the rules |
 | `app.py`, `server.py`, `webhooks.py` | HTTP service, its hosted version, webhook signature check |
 | `fake_hubspot.py` | Simulated HubSpot for the demo and tests |
@@ -117,7 +117,7 @@ It never sends an email. A salesperson checks the draft and decides.
 ## Does Claude beat the rules?
 
 `hubspot-lead-demo evaluate` runs 24 enquiries, 16 case study searches and 4 quiet accounts, and
-prints quality, cost and time. Results so far:
+prints quality, cost and time. The **Compare results** page shows each enquiry. Results so far:
 
 | Measure | Rules | Claude |
 |---|---|---|
@@ -175,7 +175,7 @@ business. Costs are estimates: tokens used times list price.
 - Hosting is prepared, but not tried on a real host. The Docker image has not been built yet.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
   the same moment can add to that.
-- All users share one password, and there is no limit on attempts. For production, use the
+- All users share one password, and wrong attempts are slowed down but not blocked. For production, use the
   company's single sign-on.
 - If HubSpot takes longer than the 8-second wait to create its own company for a new contact, the
   demo creates one too, which leaves a duplicate.

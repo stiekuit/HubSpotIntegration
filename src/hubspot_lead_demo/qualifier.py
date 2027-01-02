@@ -60,6 +60,7 @@ class Qualifier:
         score, tier = decide(source)
         return Qualification(
             score=score, tier=tier, summary=source.summary, next_step=source.next_step,
+            fit=source.fit, intent=source.intent, urgency=source.urgency,
             source="claude" if assessment else "rules", usage=usage,
         )
 

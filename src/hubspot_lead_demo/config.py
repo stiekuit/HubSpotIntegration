@@ -16,6 +16,7 @@ class Settings:
     daily_budget_usd: float = 2.0
     public_webhook_url: str = ""
     simulated: bool = False
+    site_title: str = "CRM AI demo"
     pipeline: str = "default"
     deal_stage: str = ""  # empty: the first stage of the pipeline
     model: str = "claude-opus-5-6"
@@ -32,6 +33,7 @@ class Settings:
             daily_budget_usd=float(env("DAILY_AI_BUDGET_USD") or 2),
             public_webhook_url=env("PUBLIC_WEBHOOK_URL", ""),
             simulated=env("SIMULATED", "").lower() in ("1", "true", "yes"),
+            site_title=env("SITE_TITLE") or cls.site_title,
             pipeline=env("HUBSPOT_PIPELINE") or cls.pipeline,
             deal_stage=env("HUBSPOT_DEAL_STAGE", ""),
             model=env("CLAUDE_MODEL") or cls.model,

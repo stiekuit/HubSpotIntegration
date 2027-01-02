@@ -21,6 +21,8 @@ from .qualifier import Qualifier
 
 CASES = Path(__file__).parent / "eval_cases"
 GIVE_UP_AFTER = 2
+# Claude's latest complete run on the enquiries. The results page shows it. No file, no numbers.
+CLAUDE_RUN = CASES / "claude_run.json"
 
 
 def load(name: str) -> list[dict[str, Any]]:
@@ -33,6 +35,7 @@ class Result:
     name: str
     lines: list[str] = field(default_factory=list)
     mistakes: list[str] = field(default_factory=list)
+    answers: list[dict[str, Any]] = field(default_factory=list)  # one per enquiry
 
 
 def _use(usages: list[Usage], what: str) -> str:
@@ -56,7 +59,9 @@ def score_leads(claude: anthropic.Anthropic | None, model: str) -> Result:
             if len(result.mistakes) >= GIVE_UP_AFTER and right == 0 and len(usages) <= 3:
                 result.lines.append(f"Stopped: {q.usage.error}.")
                 return result
+            result.answers.append({"score": None, "tier": "failed"})
             continue  # counted as wrong: the rules' answer is not Claude's
+        result.answers.append({"score": q.score, "tier": q.tier})
         right += q.tier == case["expected"]
         deal_right += (q.tier == "cold") == (case["expected"] == "cold")
         missed += case["expected"] == "hot" and q.tier == "cold"
@@ -71,7 +76,24 @@ def score_leads(claude: anthropic.Anthropic | None, model: str) -> Result:
     ]
     if claude:
         result.lines.append(_use(usages, "lead"))
+        _save(result.answers, model, usages)
     return result
+
+
+def _save(answers: list[dict[str, Any]], model: str, usages: list[Usage]) -> None:
+    CLAUDE_RUN.write_text(json.dumps({
+        "date": f"{datetime.now(UTC):%Y-%m-%d}", "model": model, "answers": answers,
+        "cost_each": sum(u.cost_usd for u in usages) / len(usages),
+        "seconds_each": sum(u.seconds for u in usages) / len(usages),
+    }, indent=1) + "\n", encoding="utf-8")
+
+
+def claude_run() -> dict[str, Any] | None:
+    """The saved run, unless the enquiries were changed since in number."""
+    if not CLAUDE_RUN.is_file():
+        return None
+    run: dict[str, Any] = json.loads(CLAUDE_RUN.read_text(encoding="utf-8"))
+    return run if len(run["answers"]) == len(load("leads")) else None
 
 
 def find_case_studies() -> Result:

@@ -24,6 +24,7 @@ from hubspot_lead_demo.evaluate import score_leads, write_drafts
 from hubspot_lead_demo.fake_hubspot import FakeHubSpot
 from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.knowledge import Library
+from hubspot_lead_demo.models import Assessment
 from hubspot_lead_demo.qualifier import Qualifier
 from hubspot_lead_demo.reactivation import (
     ApprovalError,
@@ -290,76 +291,137 @@ def test_rejected_account_is_left_alone(queued, hubspot, store):
 # Pages
 
 SETTINGS = Settings(admin_password="correct horse battery", simulated=True)
-LOGIN = ("mia", SETTINGS.admin_password)
+
+
+def signed_in(app, password=SETTINGS.admin_password):
+    web = TestClient(app)
+    web.post("/sign-in", data={"name": "mia", "password": password})
+    return web
 
 
 @pytest.fixture
 def web(tmp_path):
     from dataclasses import replace
     settings = replace(SETTINGS, database_url=str(tmp_path / "web.db"))
-    return TestClient(build_service(settings, use_ai=False), follow_redirects=True)
+    return signed_in(build_service(settings, use_ai=False))
 
 
 def token(web):
-    return re.search(r'name="token" value="(\w+)"', web.get("/", auth=LOGIN).text)[1]
+    return re.search(r'name="token" value="(\w+)"', web.get("/drafts").text)[1]
 
 
-def test_pages_need_the_password(web):
-    for path in ("/", "/monitoring"):
-        assert web.get(path).status_code == 401
-        assert web.get(path, auth=("mia", "wrong")).status_code == 401
-        assert web.get(path, auth=LOGIN).status_code == 200
-    assert web.post("/find").status_code == 401
+PATHS = ("/", "/score", "/drafts", "/results", "/monitoring")
 
 
-def test_no_configured_password_lets_nobody_in(hubspot, tmp_path):
+def test_pages_need_the_password(web, monkeypatch):
+    monkeypatch.setattr("hubspot_lead_demo.web.WRONG_PASSWORD_WAIT", 0)
+    other = TestClient(web.app, follow_redirects=False)
+    assert other.post("/sign-in", data={"name": "x", "password": "no"}).status_code == 401
+    for path in PATHS:
+        assert web.get(path).status_code == 200
+        assert other.get(path).headers["location"] == "/sign-in"
+    assert other.post("/find").headers["location"] == "/sign-in"
+
+
+def test_session_cookie_cannot_be_changed_or_outlive_its_time(web, monkeypatch):
+    name, until, signature = web.cookies["demo_session"].split(".")
+    other = TestClient(web.app, follow_redirects=False)
+    for value in (f"Ym9i.{until}.{signature}", f"{name}.{int(until) + 1}.{signature}", "a.b.c"):
+        assert other.get("/", headers={"Cookie": f"demo_session={value}"}).status_code == 303
+    monkeypatch.setattr("hubspot_lead_demo.web.time.time", lambda: int(until) + 1)
+    assert web.get("/", follow_redirects=False).status_code == 303
+
+
+def test_session_cookie_is_https_only_behind_a_proxy(web):
+    answer = web.post("/sign-in", data={"name": "a", "password": SETTINGS.admin_password},
+                      headers={"X-Forwarded-Proto": "https"}, follow_redirects=False)
+    cookie = answer.headers["set-cookie"]
+    assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
+
+
+def test_no_configured_password_lets_nobody_in(hubspot, tmp_path, monkeypatch):
+    monkeypatch.setattr("hubspot_lead_demo.web.WRONG_PASSWORD_WAIT", 0)
     settings, store = Settings(), Store(str(tmp_path / "x.db"))
     app = create_app(settings, None, store)
-    app.include_router(create_router(settings, store, hubspot, lambda: None))
-    assert TestClient(app).get("/", auth=("admin", "")).status_code == 401
+    app.include_router(create_router(settings, store, hubspot, None, lambda: None))
+    web = signed_in(app, password="")
+    assert web.get("/", follow_redirects=False).status_code == 303
+
+
+def test_scoring_page(web):
+    t = token(web)
+    form = {"token": t, "email": "Ann@shop.example", "job_title": "Owner",
+            "message": "Budget is approved, we need a quote <b>this month</b>"}
+    page = web.post("/score", data=form).text
+    assert "9 x 4 = 36" in page and "82" in page and "Hot" in page and "created" in page
+    assert "<b>this month" not in page
+    assert "Already processed" in web.post("/score", data=form).text
+    assert "Check the email" in web.post("/score", data={**form, "email": "nope"}).text
+    assert "address is personal" in web.post("/score", data={**form, "email": "a@gmail.com"}).text
+    assert web.post("/score", data={**form, "token": ""}).status_code == 403
+    assert "essay" in web.get("/score?example=2").text
+    assert web.get("/score?example=-9").status_code == 200
+
+
+def test_results_page_never_invents_numbers_for_claude(web, monkeypatch, tmp_path):
+    run = tmp_path / "run.json"
+    monkeypatch.setattr("hubspot_lead_demo.evaluate.CLAUDE_RUN", run)
+    page = web.get("/results").text
+    assert "8 of 24" in page and "has not been measured" in page and "<th>Claude" not in page
+
+    def parse(**_):
+        return SimpleNamespace(stop_reason="end_turn", model="claude-opus-5-6",
+                               usage=SimpleNamespace(input_tokens=1000, output_tokens=100),
+                               parsed_output=Assessment(fit=0, intent=0, urgency=0, summary="s",
+                                                        next_step="n"))
+
+    claude = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
+    score_leads(claude, "claude-opus-5-6")
+    page = web.get("/results").text
+    assert "10 of 24" in page and "$0.0060" in page and "<th>Claude" in page
 
 
 def test_forms_need_the_token(web):
-    assert web.post("/find", auth=LOGIN, data={"token": "x"}).status_code == 403
-    assert web.post("/reset", auth=LOGIN).status_code == 403
+    assert web.post("/find", data={"token": "x"}).status_code == 403
+    assert web.post("/reset").status_code == 403
 
 
 def test_the_whole_visit(web):
     t = token(web)
-    page = web.post("/find", auth=LOGIN, data={"token": t}).text
-    assert "Harbour Foods" in page and "Ridgeway College" in page and "simulated" in page
+    page = web.post("/find", data={"token": t}).text
+    assert "Harbour Foods" in page and "Ridgeway College" in page and "Simulated HubSpot" in page
     assert "food-order-portal" in page and "college-enquiry-assistant" in page
     first, second = re.findall(r'action="/drafts/(\w+)"', page)
-    page = web.post(f"/drafts/{first}", auth=LOGIN, data={
+    page = web.post(f"/drafts/{first}", data={
         "token": t, "action": "approve", "subject": "Hi", "message": "a\r\nb"}).text
     assert "The task is in HubSpot" in page and "approved" in page
-    page = web.post(f"/drafts/{second}", auth=LOGIN, data={"token": t, "action": "reject"}).text
+    page = web.post(f"/drafts/{second}", data={"token": t, "action": "reject"}).text
     assert "No drafts are waiting" in page
-    assert "No new account" in web.post("/find", auth=LOGIN, data={"token": t}).text
-    page = web.get("/monitoring", auth=LOGIN).text
+    assert "No new account" in web.post("/find", data={"token": t}).text
+    page = web.get("/monitoring").text
     assert "draft a message" in page and "a template" in page
-    web.post("/reset", auth=LOGIN, data={"token": t})
-    assert "Harbour Foods" in web.post("/find", auth=LOGIN, data={"token": t}).text
+    web.post("/reset", data={"token": t})
+    assert "Harbour Foods" in web.post("/find", data={"token": t}).text
 
 
 def test_unedited_approval_counts_as_is(web):
     import html
     t = token(web)
-    page = web.post("/find", auth=LOGIN, data={"token": t}).text
+    page = web.post("/find", data={"token": t}).text
     draft = re.search(r'action="/drafts/(\w+)"', page)[1]
     subject = html.unescape(re.search(r'name="subject"[^>]*value="([^"]*)"', page)[1])
     # A browser drops the first line break of a textarea and sends the others as CRLF.
     message = html.unescape(re.search(r"<textarea[^>]*>\n(.*?)</textarea>", page, re.S)[1])
-    web.post(f"/drafts/{draft}", auth=LOGIN, data={
+    web.post(f"/drafts/{draft}", data={
         "token": t, "action": "approve", "subject": subject,
         "message": message.replace("\n", "\r\n")})
     row = re.search(r"<td>a template</td><td>(\d)</td><td>(\d)</td>",
-                    web.get("/monitoring", auth=LOGIN).text)
+                    web.get("/monitoring").text)
     assert row.groups() == ("1", "0")
 
 
 def test_page_escapes_text_and_ignores_words_in_the_address(web):
-    page = web.get("/?problem=<script>alert(1)</script>", auth=LOGIN)
+    page = web.get("/drafts?problem=<script>alert(1)</script>")
     assert "alert(1)" not in page.text
     assert "default-src 'none'" in page.headers["Content-Security-Policy"]
 
@@ -367,12 +429,12 @@ def test_page_escapes_text_and_ignores_words_in_the_address(web):
 def test_hubspot_failure_is_shown_kindly(hubspot, fake, tmp_path):
     store = Store(str(tmp_path / "y.db"))
     app = create_app(SETTINGS, None, store)
-    app.include_router(create_router(SETTINGS, store, hubspot,
+    app.include_router(create_router(SETTINGS, store, hubspot, None,
                                      lambda: Reactivator(hubspot, None, "m", store=store)))
-    web = TestClient(app)
+    web = signed_in(app)
     t = token(web)
     fake.fail_next = [httpx.Response(401, json={"message": "secret detail"})]
-    page = web.post("/find", auth=LOGIN, data={"token": t}).text
+    page = web.post("/find", data={"token": t}).text
     assert "did not answer properly" in page and "secret detail" not in page
 
 

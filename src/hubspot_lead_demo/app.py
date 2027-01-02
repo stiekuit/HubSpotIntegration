@@ -83,6 +83,7 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
     """The whole service: lead intake, webhooks, approval and monitoring pages."""
     store = Store(settings.database_url)
     reset = None
+    sleep: Callable[[float], None] = time.sleep
     if settings.simulated:
         fake = FakeHubSpot()
         hubspot = HubSpotClient("simulated", transport=fake.transport())
@@ -96,18 +97,25 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
             fill()
             store.clear_drafts()
 
+        # The simulated HubSpot makes no companies by itself, so there is nothing to wait for.
+        sleep = _no_wait
+
         fill()
     else:
         hubspot = HubSpotClient(settings.hubspot_token)
     claude = claude_client(use_ai)
     budget = Budget(store, settings.daily_budget_usd)
-    app = create_app(settings, build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget),
-                     store)
+    pipeline = build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget, sleep=sleep)
+    app = create_app(settings, pipeline, store)
     app.include_router(create_router(
-        settings, store, hubspot,
+        settings, store, hubspot, pipeline,
         lambda: Reactivator(hubspot, claude, settings.model, store=store, budget=budget),
         reset=reset))
     return app
+
+
+def _no_wait(_: float) -> None:
+    pass
 
 
 def claude_client(use_ai: bool) -> anthropic.Anthropic | None:

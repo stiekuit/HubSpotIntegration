@@ -1,43 +1,233 @@
-"""The HTML for the approval and monitoring pages. Every value is escaped."""
+"""The HTML of the web pages. Every value is escaped."""
 
 import html
 from typing import Any
 
+from .models import SyncResult
 from .store import Row
 
 CSS = """
-:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--ink:#1d2730;--soft:#5b6873;--line:#dbe0e5;
---go:#0b6b57;--bad:#a8321f}
-@media(prefers-color-scheme:dark){:root{--bg:#14191d;--card:#1d242a;--ink:#e6eaed;--soft:#9daab5;
---line:#333d46;--go:#4cc2a5;--bad:#f08a75}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
-font:16px/1.5 system-ui,sans-serif}main,header{max-width:860px;margin:auto;padding:16px}
-header{display:flex;flex-wrap:wrap;gap:20px;align-items:baseline}header b{margin-right:auto}
-a{color:var(--go)}h1{font-size:1.5rem;margin:.5rem 0}h2{font-size:1.15rem;margin:0}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px;
-margin:16px 0}.soft{color:var(--soft)}.bad{color:var(--bad)}label{display:block;margin:12px 0 4px;
-font-weight:600}input,textarea{width:100%;font:inherit;color:inherit;background:var(--bg);
-border:1px solid var(--line);border-radius:6px;padding:9px}textarea{min-height:190px;
-resize:vertical}button{font:inherit;font-weight:600;min-height:44px;padding:8px 18px;margin:14px 8px
-0 0;border-radius:6px;border:1px solid var(--go);background:var(--go);color:var(--card);
-cursor:pointer}button.quiet{background:none;color:var(--ink);border-color:var(--line)}
-:focus-visible{outline:3px solid var(--go);outline-offset:2px}.wide{overflow-x:auto}
-table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:7px 14px 7px 0;
-border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#1a2630;
+font:16px/1.5 Inter,system-ui,sans-serif}a{color:#2443c4}a:hover{color:#16308f}
+h1,h2,h3,p{margin:0;text-wrap:pretty}h1{font-size:34px;line-height:1.15;letter-spacing:-.01em}
+h2{font-size:22px;line-height:1.25}h3{font-size:16px}.big h1{font-size:clamp(34px,5vw,46px);
+line-height:1.08}.big{max-width:820px;padding:20px 0 8px}
+body>header{background:#14202b;color:#fff}.bar{max-width:1200px;margin:auto;padding:12px 24px;
+display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center}.bar b{font-size:19px}
+nav{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 auto}nav a{color:#fff;text-decoration:none;
+font-weight:500;padding:10px 12px;border-radius:6px}nav a:hover{color:#fff;background:#2b3a48}
+nav a[aria-current]{background:#2443c4}.bar small{font-size:14px;color:#dce3e9}
+main{max-width:1200px;margin:auto;padding:36px 24px 64px;display:flex;flex-direction:column;
+gap:24px}main>*{min-width:0}.lead{max-width:760px;display:flex;flex-direction:column;gap:8px}
+.lead p{font-size:17px}.soft{color:#4a5763}.small{font-size:14px}.bad{color:#a33c08}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:20px;
+align-items:start}.two.even{align-items:stretch}.card{background:#fff;border:1px solid #d5dbe1;
+border-radius:8px;padding:24px;display:flex;flex-direction:column;gap:18px;min-width:0}
+.note,.warn{border-radius:6px;padding:12px 16px;max-width:820px;background:#e8edff}
+.warn{background:#fff0c2;color:#4a3500}label{display:block;font-weight:600;font-size:14px;
+margin-bottom:6px}input,textarea{width:100%;font:inherit;color:inherit;background:#fff;
+border:1px solid #87929d;border-radius:6px;padding:11px 12px}textarea{min-height:230px;
+resize:vertical;display:block}textarea.short{min-height:130px}button,.button{font:inherit;
+font-weight:600;min-height:46px;padding:10px 20px;border-radius:6px;border:1px solid #2443c4;
+background:#2443c4;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
+button:hover,.button:hover{background:#16308f;color:#fff}button.quiet,.button.quiet{
+background:#fff;color:#1a2630;border-color:#87929d;font-weight:500}button.quiet:hover,
+.button.quiet:hover{background:#e8edff}.row{display:flex;flex-wrap:wrap;gap:12px;
+align-items:center}:focus-visible{outline:3px solid #7c93f2;outline-offset:2px}
+dl{margin:0}dl>div{display:flex;flex-wrap:wrap;gap:2px 12px;padding:10px 0;
+border-bottom:1px solid #e4e8ec}dt{flex:0 0 110px;font-weight:500}dd{margin:0;flex:1 1 200px;
+min-width:0;overflow-wrap:anywhere}.steps{flex-grow:1}.steps dt{flex-basis:70px;font-size:14px;
+font-weight:600;color:#4a5763}.steps .ai{color:#2443c4}.steps .person{color:#a33c08}
+.steps>div{border-bottom:0;border-top:1px solid #e4e8ec;flex-wrap:nowrap}
+.score{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end}.score strong{font-size:72px;
+line-height:.9;font-weight:600}.tier{border-radius:6px;padding:6px 14px;font-weight:600}
+.hot{background:#ffe3d3;color:#8a3005}.warm{background:#fff0c2;color:#5e4300}
+.cold{background:#dfe8f0;color:#2c4356}.mark{display:grid;grid-template-columns:72px 1fr 92px;
+gap:12px;align-items:center;padding:5px 0}.mark svg{width:100%;height:10px;border-radius:5px;
+background:#e4e8ec;display:block}.figures{display:flex;flex-wrap:wrap;gap:16px 44px}
+.figures strong{display:block;font-size:34px;line-height:1.2;font-weight:600}
+.wide{overflow-x:auto;background:#fff;border:1px solid #d5dbe1;border-radius:8px}
+table{border-collapse:collapse;width:100%;min-width:640px}th,td{text-align:left;
+vertical-align:top;padding:12px 16px;border-bottom:1px solid #e4e8ec;
+font-variant-numeric:tabular-nums}thead th{font-size:14px;color:#4a5763;background:#f9fafb}
+tbody tr:last-child td{border-bottom:0}.signin{background:#14202b;color:#fff;min-height:100vh;
+display:flex;align-items:center}.signin main{max-width:1000px;width:100%;display:grid;
+grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:48px;align-items:center}
+.signin .card{color:#1a2630;padding:32px}.signin p{font-size:18px}.signin .card p{font-size:16px}
 """
+MENU = [("/", "Start"), ("/score", "Score an enquiry"), ("/drafts", "Review drafts"),
+        ("/results", "Compare results"), ("/monitoring", "Monitor runs")]
 
 
 def e(value: Any) -> str:
     return html.escape(str(value))
 
 
-def page(title: str, body: str, *, simulated: bool) -> str:
-    notice = " (simulated HubSpot)" if simulated else ""
+def _document(title: str, body: str, css_class: str = "") -> str:
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)}</title>'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<style>{CSS}</style></head><body><header><b>Quiet accounts{notice}</b>"
-            f'<a href="/">Drafts</a><a href="/monitoring">Monitoring</a></header>'
-            f"<main><h1>{e(title)}</h1>{body}</main></body></html>")
+            f'<style>{CSS}</style></head><body class="{css_class}">{body}</body></html>')
+
+
+def page(site: str, path: str, title: str, intro: str, body: str, *, simulated: bool) -> str:
+    links = "".join(f'<a href="{to}"{" aria-current=page" if to == path else ""}>{name}</a>'
+                    for to, name in MENU)
+    where = "Simulated HubSpot, made-up people" if simulated else "Connected to HubSpot"
+    return _document(
+        f"{title} - {site}",
+        f'<header><div class="bar"><b>{e(site)}</b><nav aria-label="Main">{links}</nav>'
+        f'<small>{where}</small></div></header><main>'
+        f'<div class="lead{" big" if path == "/" else ""}"><h1>{e(title)}</h1>'
+        f'<p class="soft">{e(intro)}</p></div>{body}</main>')
+
+
+def sign_in(site: str, problem: str = "") -> str:
+    fault = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    return _document(
+        f"Sign in - {site}",
+        f'<main><div class="big"><h1>{e(site)}</h1><p>Score new enquiries and win back quiet '
+        "customers in HubSpot.</p></div>"
+        f'<form class="card" method="post" action="/sign-in">{fault}'
+        '<div><label for="name">Your name</label><input id="name" name="name" maxlength="60" '
+        'autocomplete="name" required><p class="soft small">It is saved with the drafts you '
+        "approve.</p></div>"
+        '<div><label for="password">Password</label><input id="password" name="password" '
+        'type="password" autocomplete="current-password" required></div>'
+        "<button>Open the demo</button></form></main>", "signin")
+
+
+def _steps(rows: list[tuple[str, str]]) -> str:
+    return '<dl class="steps">' + "".join(
+        f'<div><dt class="{who.lower()}">{who}</dt><dd>{what}</dd></div>'
+        for who, what in rows) + "</dl>"
+
+
+def start() -> str:
+    return (
+        '<div class="two even"><section class="card"><h2>Score a new enquiry</h2>'
+        '<p class="soft">A website form arrives. See how promising it is, and what reached '
+        "HubSpot.</p>" + _steps([
+            ("AI", "Marks fit, intent and urgency from 0 to 10"),
+            ("Code", "Turns the marks into hot, warm or cold"),
+            ("Code", "Writes the contact, company, deal and note once"),
+            ("Person", "Reads the reason and replies")])
+        + '<div><a class="button" href="/score">Score an enquiry</a></div></section>'
+        '<section class="card"><h2>Win back a quiet customer</h2>'
+        '<p class="soft">Past customers go silent. Find the ones worth a message, and check what '
+        "the AI wrote.</p>" + _steps([
+            ("Code", "Finds accounts with no contact for 180 days"),
+            ("AI", "Looks up their history and a similar project, then drafts an email"),
+            ("Person", "Edits, approves or rejects the draft"),
+            ("Code", "Saves an approved draft as a HubSpot task")])
+        + '<div><a class="button" href="/drafts">Review the drafts</a></div></section></div>'
+        '<p class="soft">Want the evidence first? See <a href="/results">how Claude compares with '
+        'simple rules</a> or <a href="/monitoring">what happened on every run</a>.</p>')
+
+
+EXAMPLES = [
+    ("Ready to buy", "thandi@northwind-logistics.example", "Head of Operations",
+     "We need a HubSpot integration with an AI agent this quarter. Budget is approved. "
+     "Can we get a proposal and a demo?"),
+    ("Just asking", "sam@brightpath.example", "Marketing Manager",
+     "Could you send pricing for CRM automation?"),
+    ("Not a buyer", "student@gmail.com", "", "I am writing an essay about chatbots. Any tips?"),
+]
+
+
+def score(fields: dict[str, str], token: str, result: SyncResult | None, problem: str) -> str:
+    hidden = f'<input type="hidden" name="token" value="{e(token)}">'
+    email, title, message = (fields.get(k, "") for k in ("email", "job_title", "message"))
+    examples = "".join(f'<a class="button quiet" href="/score?example={n}">{e(x[0])}</a>'
+                       for n, x in enumerate(EXAMPLES))
+    fault = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    form = (
+        f'<form class="card" method="post" action="/score">{hidden}<div><h2>Examples</h2></div>'
+        f'<div class="row">{examples}</div>{fault}'
+        '<div><label for="email">Email</label><input id="email" name="email" required '
+        f'maxlength="254" value="{e(email)}"></div>'
+        '<div><label for="title">Job title</label><input id="title" name="job_title" '
+        f'maxlength="200" value="{e(title)}"></div>'
+        '<div><label for="message">Message</label><textarea class="short" id="message" '
+        f'name="message" required maxlength="5000">\n{e(message)}</textarea></div>'
+        '<div class="row"><button>Score enquiry</button></div></form>')
+    if not result:
+        side = ('<section class="card"><h2>No score yet</h2><p class="soft">Press Score enquiry to '
+                "see the marks, the reason and the HubSpot records.</p></section>")
+    else:
+        again = (f'<form method="post" action="/score">{hidden}'
+                 f'<input type="hidden" name="email" value="{e(email)}">'
+                 f'<input type="hidden" name="job_title" value="{e(title)}">'
+                 f'<input type="hidden" name="message" value="{e(message)}">'
+                 '<button class="quiet">Send the same form again</button></form>')
+        side = f'<section class="card">{_scored(email, result)}{again}</section>'
+    return f'<div class="two">{form}{side}</div>'
+
+
+def _scored(email: str, result: SyncResult) -> str:
+    q = result.qualification
+    if result.already_processed or not q:
+        return ('<p class="note"><b>Already processed.</b> The same form arrived twice, so nothing '
+                "new was written.</p>")
+    marks = "".join(
+        f'<div class="mark"><span>{name}</span><svg viewBox="0 0 10 1" '
+        f'preserveAspectRatio="none" aria-hidden="true"><rect width="{value}" height="1" '
+        f'fill="#2443c4"/></svg><span class="soft small">{value} x {weight} = {value * weight}'
+        "</span></div>"
+        for name, value, weight in (("Fit", q.fit, 4), ("Intent", q.intent, 4),
+                                    ("Urgency", q.urgency, 2)))
+    by = "Claude" if q.source == "claude" else "keyword rules"
+    deal = ("None, because the enquiry is cold" if not result.deal_id else
+            f"{result.deal_id}, {'created' if result.deal_created else 'already there'}")
+    return (
+        f'<div class="score"><strong>{q.score}</strong><span class="soft">out of 100</span>'
+        f'<span class="tier {q.tier}">{q.tier.title()}</span></div><div>{marks}</div>'
+        f"<div><h3>Why</h3><p>{e(q.summary)}</p>"
+        f'<p class="soft small">Scored by {by}</p></div>'
+        f"<div><h3>Suggested next step</h3><p>{e(q.next_step)}</p></div>"
+        "<div><h3>Written to HubSpot</h3>" + _facts([
+            ("Contact", f"{email}, {'created' if result.contact_created else 'updated'}"),
+            ("Company", result.company_id or "None, because the address is personal"),
+            ("Deal", deal), ("Note", "The score, the reason and the original message")])
+        + "</div>")
+
+
+def _facts(rows: list[tuple[str, Any]]) -> str:
+    return "<dl>" + "".join(f"<div><dt>{e(k)}</dt><dd>{e(v)}</dd></div>" for k, v in rows) + "</dl>"
+
+
+def results(cases: list[dict[str, Any]], rules: list[dict[str, Any]],
+            claude: dict[str, Any] | None) -> str:
+    """Claude's column appears only after a real run. It never holds sample numbers."""
+    def answer(given: dict[str, Any], expected: str) -> str:
+        if given["tier"] == "failed":
+            return "Failed"
+        verdict = "right" if given["tier"] == expected else "wrong"
+        return f"{given['score']} {given['tier'].title()}, {verdict}"
+
+    def right(given: list[dict[str, Any]]) -> str:
+        n = sum(g["tier"] == c["expected"] for g, c in zip(given, cases, strict=True))
+        return f"{n} of {len(cases)}"
+
+    heads, rows = ["Enquiry", "Expected", "Keyword rules"], []
+    for number, case in enumerate(cases):
+        row = [case["message"], case["expected"].title(), answer(rules[number], case["expected"])]
+        rows.append(row + ([answer(claude["answers"][number], case["expected"])] if claude else []))
+    figures = f"<div><strong>{right(rules)}</strong>right tier, keyword rules</div>"
+    if claude:
+        heads.append("Claude")
+        figures += (f"<div><strong>{right(claude['answers'])}</strong>right tier, Claude</div>"
+                    f"<div><strong>${claude['cost_each']:.4f}</strong>per enquiry, Claude</div>"
+                    f"<div><strong>{claude['seconds_each']:.1f} s</strong>per enquiry, Claude"
+                    "</div>")
+        note = (f'<p class="note">Claude ran on {e(claude["date"])} with {e(claude["model"])}. '
+                "The cost is an estimate: tokens used times list price.</p>")
+    else:
+        note = ('<p class="warn"><b>Claude has not been measured yet.</b> Its column appears here '
+                "after <code>hubspot-lead-demo evaluate</code> has run with Claude.</p>")
+    return (f'{note}<div class="figures">{figures}</div>{table(heads, rows)}'
+            '<p class="soft">The enquiries and expected answers were written for this demo, not '
+            "taken from real sales. When Claude is unavailable, the keyword rules take over so "
+            "that no enquiry is lost. This table shows what that costs in quality.</p>")
 
 
 def _writer(source: str) -> str:
@@ -46,46 +236,52 @@ def _writer(source: str) -> str:
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
            *, can_reset: bool) -> str:
+    hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     parts = []
     if message:
-        parts.append(f'<p class="card" role="status">{e(message)}</p>')
+        parts.append(f'<p class="note" role="status">{e(message)}</p>')
     if problem:
-        parts.append(f'<p class="card bad" role="alert">{e(problem)}</p>')
+        parts.append(f'<p class="warn" role="alert">{e(problem)}</p>')
     parts.append(
-        f'<form method="post" action="/find"><input type="hidden" name="token" value="{e(token)}">'
+        f'<form class="row" method="post" action="/find">{hidden}'
         "<button>Find quiet accounts</button>"
-        '<span class="soft">Drafts up to three messages. With Claude this can take a minute.'
+        '<span class="soft small">Drafts up to three messages. With Claude this can take a minute.'
         "</span></form>")
     if not waiting:
         parts.append('<p class="card">No drafts are waiting.</p>')
+    cards = []
     for d in waiting:
-        study = (f"<br>Related case study: {e(', '.join(d['sources']))}" if d["sources"] else "")
         fault = f'<p class="bad">{e(d["problem"])}</p>' if d["problem"] else ""
         i = e(d["id"])
-        parts.append(
-            f'<form class="card" method="post" action="/drafts/{i}">'
-            f'<input type="hidden" name="token" value="{e(token)}"><h2>{e(d["company_name"])}</h2>'
-            f'<p class="soft">Quiet for {d["quiet_days"]} days. Written by '
-            f'{_writer(d["source"])}, to {e(d["contact_email"])}.</p>{fault}'
-            f'<p>{e(d["reason"])}{study}</p>'
-            f'<label for="s{i}">Subject</label><input id="s{i}" name="subject" required '
-            f'maxlength="200" value="{e(d["subject"])}">'
-            f'<label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
-            f'maxlength="5000">\n{e(d["message"])}</textarea>'
-            '<button name="action" value="approve">Approve and create task</button>'
-            '<button class="quiet" name="action" value="reject" formnovalidate>Reject</button>'
-            "</form>")
-    if can_reset:
-        parts.append(f'<form method="post" action="/reset"><input type="hidden" name="token" '
-                     f'value="{e(token)}"><button class="quiet">Start the demo again</button>'
-                     "</form>")
-    parts.append('<p class="soft">Approving creates a HubSpot task. No email is sent.</p>')
+        cards.append(
+            f'<form class="card" method="post" action="/drafts/{i}">{hidden}'
+            f'<div><h2>{e(d["company_name"])}</h2><p class="soft small">Quiet for '
+            f'{d["quiet_days"]} days. Written by {_writer(d["source"])}.</p></div>{fault}'
+            + _facts([("Reason", d["reason"]),
+                      ("Case study", ", ".join(d["sources"]) or "None used"),
+                      ("To", d["contact_email"])])
+            + f'<div><label for="s{i}">Subject</label><input id="s{i}" name="subject" required '
+            f'maxlength="200" value="{e(d["subject"])}"></div>'
+            f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
+            f'maxlength="5000">\n{e(d["message"])}</textarea></div>'
+            '<div class="row"><button name="action" value="approve">Approve and save task</button>'
+            '<button class="quiet" name="action" value="reject" formnovalidate>Reject draft'
+            "</button></div></form>")
+    if cards:
+        parts.append(f'<div class="two">{"".join(cards)}</div>')
     if done:
         rows = [[d["company_name"], d["status"], d["decided_by"], d["task_id"] or "none",
-                 d["updated_at"][:16].replace("T", " ") + " UTC"] for d in done]
+                 _when(d["updated_at"])] for d in done]
         parts.append("<h2>Recently decided</h2>"
-                     + table(["Company", "Result", "By", "HubSpot task", "When"], rows))
+                     + table(["Company", "Result", "By", "HubSpot task", "When (UTC)"], rows))
+    if can_reset:
+        parts.append(f'<form method="post" action="/reset">{hidden}'
+                     '<button class="quiet">Start the demo again</button></form>')
     return "".join(parts)
+
+
+def _when(at: str) -> str:
+    return at[:16].replace("T", " ")
 
 
 def table(heads: list[str], rows: list[list[Any]]) -> str:
@@ -97,14 +293,16 @@ def table(heads: list[str], rows: list[list[Any]]) -> str:
 
 def monitoring(
     runs: list[Row], decisions: dict[str, dict[str, int]], failures: list[Row],
-    spent_today: float, limit: float, days: int,
+    latest: list[Row], spent_today: float, limit: float, days: int,
 ) -> str:
     def cost(value: float | None) -> str:
         return "no data" if value is None else f"${value:.4f}"
 
-    parts = [f'<p class="card">Claude today: <b>${spent_today:.2f}</b> of the ${limit:.2f} daily '
-             "limit. Costs are estimates: tokens used times list price.</p>",
-             f"<h2>AI runs, last {days} days</h2>"]
+    parts = ['<div class="figures">'
+             f"<div><strong>{sum(r['runs'] for r in runs)}</strong>runs in {days} days</div>"
+             f"<div><strong>{sum(r['failed'] for r in runs)}</strong>failed over to rules</div>"
+             f"<div><strong>${spent_today:.2f}</strong>spent on Claude today, of a "
+             f"${limit:.2f} daily limit</div></div>", "<h2>By job</h2>"]
     if runs:
         parts.append(table(
             ["Job", "Runs", "By Claude", "Failed over to rules", "Tool calls (errors)", "Cost",
@@ -122,11 +320,13 @@ def monitoring(
                             for source, n in sorted(decisions.items())]))
     else:
         parts.append("<p>Nobody has decided on a draft yet.</p>")
-    parts.append("<h2>Latest problems</h2>")
-    if failures:
-        parts.append(table(["When (UTC)", "Job", "Problem"],
-                           [[f["at"][:16].replace("T", " "), f["kind"], f["error"]]
-                            for f in failures]))
-    else:
-        parts.append("<p>None.</p>")
+    for title, rows, empty in (("Latest problems", failures, "None."),
+                               ("Latest runs", latest, "No runs yet.")):
+        parts.append(f"<h2>{title}</h2>")
+        parts.append(table(
+            ["When (UTC)", "Job", "Done by", "Took", "Cost", "Problem"],
+            [[_when(r["at"]), r["kind"], "Claude" if r["source"] == "claude" else "Rules",
+              f"{r['seconds']:.1f} s", cost(r["cost_usd"]), r["error"] or "none"]
+             for r in rows]) if rows else f"<p>{empty}</p>")
+    parts.append('<p class="soft small">Costs are estimates: tokens used times list price.</p>')
     return "".join(parts)

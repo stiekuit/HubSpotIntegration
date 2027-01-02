@@ -11,18 +11,18 @@ contacts page, run `hubspot-lead-demo serve` and sign in, and use a lead that yo
 | 2 min | `hubspot-lead-demo send examples/lead.json` | "One enquiry becomes a contact, a company, a deal and a note." |
 | 2 min | The contact and its note in HubSpot | "The rep sees why it scored high, and what to do next." |
 | 1 min | Send the same file again | "Forms get submitted twice. Nothing is duplicated." |
-| 3 min | On the web page, **Find quiet accounts** | "New leads are half of it. This finds past customers nobody has spoken to. Claude looks up their history and a similar project, then drafts a message." |
+| 3 min | **Review drafts**, then **Find quiet accounts** | "New leads are half of it. This finds past customers nobody has spoken to. Claude looks up their history and a similar project, then drafts a message." |
 | 2 min | Edit a draft, approve it, and open the task in HubSpot | "Claude can't write to HubSpot. Only this button can, and it records who pressed it." |
-| 1 min | **Monitoring** | "What it costs, when it failed, and how often people change what it wrote." |
+| 1 min | **Monitor runs** | "What it costs, when it failed, and how often people change what it wrote." |
 | 1 min | `decide()` in `qualifier.py` | "The AI gives marks. The business rule is ordinary code that you can test." |
-| 1 min | The results table in the README | "This is how I know whether Claude is worth its cost compared with simple rules." |
+| 1 min | **Compare results** | "This is how I know whether Claude is worth its cost compared with simple rules." |
 | 1 min | Known limits in the README | "This is what I'd build next for production." |
 
 ## Questions to expect
 
 **What happens when the agent makes a bad tool call?** It gets an error back and can correct
 itself, up to eight turns. After that a template writes the draft, and the failure shows under
-Monitoring.
+**Monitor runs**.
 
 **Why not embeddings for the search?** There are six short documents. The search cases show
 where keywords miss, so I'd know when a better search pays for itself.

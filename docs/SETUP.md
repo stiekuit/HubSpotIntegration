@@ -70,16 +70,17 @@ Wait a minute after `seed`, because HubSpot's search takes a moment to catch up.
 on the company and contact, and under **Tasks**. According to HubSpot's documentation the contact
 scopes above also cover tasks. If HubSpot answers 403, add the scope that its message names.
 
-## 6. Approve drafts on the web page
+## 6. Use the web pages
 
 ```bash
 hubspot-lead-demo serve                  # real HubSpot
 hubspot-lead-demo serve --simulated      # made-up accounts
 ```
 
-Open http://127.0.0.1:8000 and sign in as any name with `ADMIN_PASSWORD`, or with the password it
-prints if you didn't set one. Select **Find quiet accounts**, edit a draft, and approve it. The
-task appears in HubSpot. Cost and failures are under **Monitoring**.
+Open http://127.0.0.1:8000 and sign in with your name and `ADMIN_PASSWORD`, or with the password it
+prints if you didn't set one. Under **Review drafts**, select **Find quiet accounts**, edit a
+draft, and approve it. The task appears in HubSpot. **Score an enquiry** writes its contact,
+company, deal and note to HubSpot too. Cost and failures are under **Monitor runs**.
 
 An account that already has a reconnect task is left out for 180 days. To repeat this with the
 `seed` accounts, delete their tasks in HubSpot first.
@@ -90,7 +91,9 @@ An account that already has a reconnect task is left out for 180 days. To repeat
 hubspot-lead-demo evaluate --output results.txt
 ```
 
-It makes about 40 calls to Claude, prints what they cost, and doesn't touch HubSpot. Update the
+It makes about 40 calls to Claude, prints what they cost, and doesn't touch HubSpot. When all
+enquiries have run, it saves `src/hubspot_lead_demo/eval_cases/claude_run.json`, which adds Claude's
+column to the **Compare results** page. Commit that file to show the results online. Update the
 table in the README with the results, including the bad ones.
 
 ## Live checklist
@@ -154,6 +157,7 @@ visitors see made-up accounts, and no HubSpot key is needed.
 | `ADMIN_PASSWORD` | 12 characters or more, used nowhere else |
 | `SIMULATED` | `1` |
 | `ANTHROPIC_API_KEY` | your Claude key; leave it out to use templates |
+| `SITE_TITLE` | the name at the top of the pages, for example with your own name |
 | `DAILY_AI_BUDGET_USD` | what Claude may cost per day, for example `1` |
 
 4. Deploy, open `/healthz`, then sign in on the main page.

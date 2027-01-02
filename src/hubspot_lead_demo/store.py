@@ -113,8 +113,13 @@ class Store:
             FROM runs WHERE at >= ? GROUP BY kind ORDER BY kind""", stamp(since))
 
     def failures(self, since: datetime, limit: int = 20) -> list[Row]:
-        return self._all("""SELECT at, kind, error FROM runs WHERE at >= ? AND error <> ''
+        return self._all("""SELECT at, kind, source, seconds, cost_usd, error
+            FROM runs WHERE at >= ? AND error <> ''
             ORDER BY at DESC LIMIT ?""", stamp(since), limit)
+
+    def latest_runs(self, limit: int = 20) -> list[Row]:
+        return self._all("""SELECT at, kind, source, seconds, cost_usd, error FROM runs
+            ORDER BY at DESC LIMIT ?""", limit)
 
     # Drafts
 

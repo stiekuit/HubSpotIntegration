@@ -72,6 +72,9 @@ class Qualification(BaseModel):
     tier: Tier
     summary: str
     next_step: str
+    fit: int
+    intent: int
+    urgency: int
     source: Literal["claude", "rules"]
     usage: Usage = Field(default_factory=Usage, exclude=True)
 
