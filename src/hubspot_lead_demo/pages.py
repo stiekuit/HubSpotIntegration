@@ -1,8 +1,10 @@
 """The HTML of the web pages. Every value is escaped."""
 
 import html
+from datetime import date
 from typing import Any
 
+from . import charts
 from .models import SyncResult
 from .store import Row
 
@@ -80,7 +82,7 @@ def e(value: Any) -> str:
 def _document(title: str, body: str, css_class: str = "") -> str:
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)}</title>'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<style>{CSS}</style></head><body class="{css_class}">{body}'
+            f'<style>{CSS}{charts.CSS}</style></head><body class="{css_class}">{body}'
             f'<script>{SCRIPT}</script></body></html>')
 
 
@@ -263,7 +265,13 @@ def results(cases: list[dict[str, Any]], rules: list[dict[str, Any]],
     else:
         note = ('<p class="warn"><b>Claude has not been measured yet.</b> Its column appears here '
                 "after <code>hubspot-lead-demo evaluate</code> has run with Claude.</p>")
-    return (f'{note}<div class="figures">{figures}</div>{table(heads, rows)}'
+    writers = [(charts.RULES, "keyword rules", rules)]
+    if claude:
+        writers.insert(0, (charts.CLAUDE, "Claude", claude["answers"]))
+    drawn = "".join(charts.score_strip(cases, *writer) for writer in writers)
+    return (f'{note}<div class="figures">{figures}</div><div class="two">{drawn}'
+            f"{charts.right_by_tier(cases, writers)}</div><h2>Every enquiry</h2>"
+            f'{table(heads, rows)}'
             '<p class="soft">The enquiries and expected answers were written for this demo, not '
             "taken from real sales. When Claude is unavailable, the keyword rules take over so "
             "that no enquiry is lost. This table shows what that costs in quality.</p>")
@@ -345,6 +353,7 @@ def table(heads: list[str], rows: list[list[Any]]) -> str:
 def monitoring(
     runs: list[Row], decisions: dict[str, dict[str, int]], failures: list[Row],
     latest: list[Row], spent_today: float, limit: float, days: int,
+    daily: list[Row], today: date,
 ) -> str:
     def cost(value: float | None) -> str:
         return "no data" if value is None else f"${value:.4f}"
@@ -353,7 +362,10 @@ def monitoring(
              f"<div><strong>{sum(r['runs'] for r in runs)}</strong>runs in {days} days</div>"
              f"<div><strong>{sum(r['failed'] for r in runs)}</strong>failed over to rules</div>"
              f"<div><strong>${spent_today:.2f}</strong>spent on Claude today, of a "
-             f"${limit:.2f} daily limit</div></div>", "<h2>By job</h2>"]
+             f"${limit:.2f} daily limit{charts.meter(spent_today, limit)}</div></div>"]
+    if runs:
+        parts.append(charts.activity(daily, latest, today) + charts.verdicts(decisions, _writer))
+    parts.append("<h2>By job</h2>")
     if runs:
         parts.append(table(
             ["Job", "Runs", "By Claude", "Failed over to rules", "Rules, Claude off",
@@ -364,13 +376,11 @@ def monitoring(
              for r in runs]))
     else:
         parts.append("<p>No runs yet.</p>")
-    parts.append("<h2>What people did with the drafts</h2>")
     if decisions:
-        parts.append(table(["Written by", "Approved as is", "Approved after edits", "Rejected"],
-                           [[_writer(source), n["as is"], n["edited"], n["rejected"]]
-                            for source, n in sorted(decisions.items())]))
-    else:
-        parts.append("<p>Nobody has decided on a draft yet.</p>")
+        parts.append("<h2>Decisions on drafts</h2>" + table(
+            ["Written by", "Approved as is", "Approved after edits", "Rejected"],
+            [[_writer(source), n["as is"], n["edited"], n["rejected"]]
+             for source, n in sorted(decisions.items())]))
     for title, rows, empty in (("Latest problems", failures, "None."),
                                ("Latest runs", latest, "No runs yet.")):
         parts.append(f"<h2>{title}</h2>")

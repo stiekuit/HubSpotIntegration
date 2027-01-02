@@ -78,6 +78,7 @@ flowchart LR
 | `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
 | `store.py` | Database: waiting drafts, decisions and a log of AI runs |
 | `web.py`, `pages.py` | The web pages: scoring, approval, results, monitoring |
+| `charts.py` | The charts on the results and monitoring pages |
 | `evaluate.py`, `eval_cases/` | Test cases that compare Claude with the rules |
 | `app.py`, `server.py`, `webhooks.py` | HTTP service, its hosted version, webhook signature check |
 | `fake_hubspot.py` | Simulated HubSpot for the demo and tests |

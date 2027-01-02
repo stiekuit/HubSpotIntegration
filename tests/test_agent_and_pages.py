@@ -19,6 +19,7 @@ from hubspot_lead_demo import server
 from hubspot_lead_demo.agent import MAX_TURNS, Draft, problems, write_draft
 from hubspot_lead_demo.app import build_service, create_app
 from hubspot_lead_demo.budget import Budget
+from hubspot_lead_demo.charts import nice_top
 from hubspot_lead_demo.claude import Usage
 from hubspot_lead_demo.cli import DEMO_LEADS, main
 from hubspot_lead_demo.config import Settings, load_env_file
@@ -398,6 +399,34 @@ def test_overlapping_searches_draft_each_account_once(web, monkeypatch):
     assert len(written) == 2
     assert sum("New drafts are ready" in p for p in pages) == 1
     assert sum("drafts below are waiting" in p for p in pages) == 1
+
+
+def test_charts_match_the_tables(web, monkeypatch, tmp_path):
+    page = web.get("/results").text
+    assert "Scores by Claude" in page and "24 of 24 dots" in page and "8 of 24 dots" in page
+    assert page.count('data-tip="') == 2 * 24 + 2 * 3
+    monkeypatch.setattr("hubspot_lead_demo.evaluate.CLAUDE_RUN", tmp_path / "none.json")
+    page = web.get("/results").text
+    assert "Scores by Claude" not in page and page.count('data-tip="') == 24 + 3
+    assert 'class="card chart"' not in web.get("/monitoring").text
+    t = token(web)
+    draft = re.search(r'action="/drafts/(\w+)"', web.post("/find", data={"token": t}).text)[1]
+    assert "Nobody has decided" in web.get("/monitoring").text
+    web.post(f"/drafts/{draft}", data={"token": t, "action": "reject"})
+    page = web.get("/monitoring").text
+    assert "Rules, Claude off: 2" in page and "Rejected: 1 of 1" in page
+
+
+def test_daily_runs_add_up(store):
+    for source, error in (("claude", ""), ("rules", "no credit"), ("rules", "")):
+        store.record("score", "x", source, Usage(cost_usd=0.5, error=error))
+    (day,) = store.daily(datetime.now(UTC) - timedelta(days=1))
+    assert (day["by_claude"], day["failed"], day["claude_off"], day["cost_usd"]) == (1, 1, 1, 1.5)
+
+
+@pytest.mark.parametrize(("value", "top"), [(0, 1), (0.0061, 0.01), (0.02, 0.02), (3, 4), (5, 10)])
+def test_axis_ends_on_a_round_number(value, top):
+    assert nice_top(value) == top
 
 
 def test_results_page_never_invents_numbers_for_claude(web, monkeypatch, tmp_path):

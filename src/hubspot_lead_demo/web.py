@@ -223,7 +223,8 @@ def create_router(
         body = pages.monitoring(store.run_summary(since), store.decisions(since),
                                 store.failures(since), store.latest_runs(),
                                 store.spent_since(today),
-                                settings.daily_budget_usd, MONITOR_DAYS)
+                                settings.daily_budget_usd, MONITOR_DAYS,
+                                store.daily(since), now.date())
         return show("/monitoring", "Every run, and what it cost",
                     "See what ran, who did the work, and how the demo recovered when something "
                     "failed.", body)

@@ -120,6 +120,15 @@ class Store:
             AVG(CASE WHEN source = 'claude' THEN seconds END) AS seconds_each
             FROM runs WHERE at >= ? GROUP BY kind ORDER BY kind""", stamp(since))
 
+    def daily(self, since: datetime) -> list[Row]:
+        """Runs and cost per day, in UTC. The date is the start of the stored text."""
+        return self._all("""SELECT SUBSTR(at, 1, 10) AS day,
+            SUM(CASE WHEN source = 'claude' THEN 1 ELSE 0 END) AS by_claude,
+            SUM(CASE WHEN source <> 'claude' AND error <> '' THEN 1 ELSE 0 END) AS failed,
+            SUM(CASE WHEN source <> 'claude' AND error = '' THEN 1 ELSE 0 END) AS claude_off,
+            SUM(cost_usd) AS cost_usd
+            FROM runs WHERE at >= ? GROUP BY SUBSTR(at, 1, 10) ORDER BY day""", stamp(since))
+
     def failures(self, since: datetime, limit: int = 20) -> list[Row]:
         return self._all("""SELECT at, kind, source, seconds, cost_usd, error
             FROM runs WHERE at >= ? AND error <> ''
