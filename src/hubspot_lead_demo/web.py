@@ -1,0 +1,224 @@
+"""The web pages, behind a password."""
+
+import base64
+import hashlib
+import hmac
+import logging
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+from urllib.parse import parse_qs, urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from . import pages
+from .config import Settings
+from .evaluate import claude_run, load, score_leads
+from .hubspot import HubSpotClient, HubSpotError
+from .models import Lead, SyncResult
+from .pipeline import LeadPipeline
+from .reactivation import ApprovalError, Reactivator, approve
+from .store import Store
+
+log = logging.getLogger(__name__)
+PER_CLICK = 3
+MONITOR_DAYS = 30
+MAX_FORM = 50_000
+COOKIE = "demo_session"
+SESSION_HOURS = 12
+WRONG_PASSWORD_WAIT = 0.5  # seconds; slows down guessing
+HEADERS = {
+    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+}
+
+
+def create_router(
+    settings: Settings, store: Store, hubspot: HubSpotClient,
+    pipeline: LeadPipeline, reactivator: Callable[[], Reactivator], *,
+    reset: Callable[[], None] | None = None,
+) -> APIRouter:
+    """reset is only given when HubSpot is simulated. It puts the made-up accounts back."""
+    router = APIRouter()
+    simulated = reset is not None
+
+    def sign(purpose: str, text: str = "") -> str:
+        """Made from the password, so changing the password ends every session."""
+        return hmac.new(settings.admin_password.encode(), f"{purpose}|{text}".encode(),
+                        hashlib.sha256).hexdigest()
+
+    # Browsers attach the cookie by themselves, so forms also need a value that only our own
+    # pages contain. Without it, another site could press the buttons.
+    form_token = sign("form")
+
+    def user(request: Request) -> str:
+        name, _, rest = request.cookies.get(COOKIE, "").partition(".")
+        until, _, signature = rest.partition(".")
+        if (settings.admin_password and until.isdecimal()
+                and hmac.compare_digest(signature.encode(),
+                                        sign("session", f"{name}.{until}").encode())
+                and int(until) > time.time()):
+            return base64.urlsafe_b64decode(name).decode()
+        raise HTTPException(303, "sign in first", {"Location": "/sign-in"})
+
+    User = Annotated[str, Depends(user)]
+
+    async def fields_of(request: Request) -> dict[str, str]:
+        body = await request.body()
+        if len(body) > MAX_FORM:
+            raise HTTPException(413, "form is too large")
+        try:
+            return {k: v[0] for k, v in parse_qs(body.decode(), keep_blank_values=True).items()}
+        except ValueError as error:
+            raise HTTPException(400, "form can't be read") from error
+
+    Fields = Annotated[dict[str, str], Depends(fields_of)]
+
+    def form(fields: Fields) -> dict[str, str]:
+        if not hmac.compare_digest(fields.get("token", "").encode(), form_token.encode()):
+            raise HTTPException(403, "open the page again and retry")
+        return fields
+
+    Form = Annotated[dict[str, str], Depends(form)]
+
+    def back(**notice: str) -> RedirectResponse:
+        return RedirectResponse("/drafts?" + urlencode(notice), 303, HEADERS)
+
+    def show(path: str, title: str, intro: str, body: str) -> HTMLResponse:
+        return HTMLResponse(pages.page(settings.site_title, path, title, intro, body,
+                                       simulated=simulated), headers=HEADERS)
+
+    @router.get("/sign-in")
+    def sign_in() -> HTMLResponse:
+        return HTMLResponse(pages.sign_in(settings.site_title), headers=HEADERS)
+
+    @router.post("/sign-in")
+    def open_session(request: Request, fields: Fields) -> Response:
+        expected = settings.admin_password
+        given = fields.get("password", "")
+        if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+            time.sleep(WRONG_PASSWORD_WAIT)
+            return HTMLResponse(pages.sign_in(settings.site_title, "That password is not right."),
+                                401, HEADERS)
+        name = " ".join(fields.get("name", "").split())[:60] or "admin"
+        until = int(time.time()) + SESSION_HOURS * 3600
+        value = f"{base64.urlsafe_b64encode(name.encode()).decode()}.{until}"
+        answer = RedirectResponse("/", 303, HEADERS)
+        secure = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto"))
+        answer.set_cookie(COOKIE, f"{value}.{sign('session', value)}", httponly=True,
+                          max_age=SESSION_HOURS * 3600, samesite="lax", secure=secure)
+        return answer
+
+    @router.get("/")
+    def start(_: User) -> HTMLResponse:
+        return show("/", "AI reads the CRM. Code sets the rules. A person presses send.",
+                    "Two working flows on HubSpot. Each one shows its reasons, and neither emails "
+                    "a customer by itself.", pages.start())
+
+    def score_page(fields: dict[str, str], result: SyncResult | None = None,
+                   problem: str = "") -> HTMLResponse:
+        return show("/score", "Score an enquiry",
+                    "Pick an example or write your own. Claude does not get the email address, "
+                    "only the company part of it.",
+                    pages.score(fields, form_token, result, problem))
+
+    @router.get("/score")
+    def score_form(_: User, example: int = 0) -> HTMLResponse:
+        chosen = pages.EXAMPLES[example if 0 <= example < len(pages.EXAMPLES) else 0]
+        return score_page(dict(zip(("email", "job_title", "message"), chosen[1:], strict=True)))
+
+    @router.post("/score")
+    def score(_: User, fields: Form) -> HTMLResponse:
+        try:
+            lead = Lead(email=fields.get("email", ""), job_title=fields.get("job_title", ""),
+                        message=fields.get("message", "").replace("\r\n", "\n"))
+        except ValidationError:
+            return score_page(fields, problem="Check the email address, and write a message.")
+        try:
+            return score_page(fields, pipeline.process(lead))
+        except HubSpotError as error:
+            log.error("lead %s failed: %s", lead.lead_id, error)
+            return score_page(fields, problem=NOTICES["hubspot"])
+
+    @router.get("/results")
+    def results(_: User) -> HTMLResponse:
+        return show("/results", "Claude compared with simple rules",
+                    "The same enquiries go through both. The right answers were written down "
+                    "first.",
+                    pages.results(load("leads"), score_leads(None, settings.model).answers,
+                                  claude_run()))
+
+    @router.get("/drafts")
+    def drafts(_: User, done: str = "", problem: str = "") -> HTMLResponse:
+        body = pages.drafts(store.drafts(waiting=True), store.drafts(waiting=False, limit=10),
+                            form_token, NOTICES.get(done, ""), NOTICES.get(problem, ""),
+                            can_reset=simulated)
+        return show("/drafts", "Review the drafts",
+                    "These accounts have been quiet for 180 days or more. Approving saves a task "
+                    "in HubSpot. It never sends the email.", body)
+
+    @router.post("/find")
+    def find(_: User, fields: Form) -> RedirectResponse:
+        try:
+            report = reactivator().run(limit=PER_CLICK, queue=True)
+        except HubSpotError as error:
+            log.error("search for quiet accounts failed: %s", error)
+            return back(problem="hubspot")
+        return back(done="found" if any(s.queued for s in report.suggestions) else "none")
+
+    if reset:
+        @router.post("/reset")
+        def start_again(_: User, fields: Form) -> RedirectResponse:
+            reset()
+            return back(done="reset")
+
+    @router.post("/drafts/{draft_id}")
+    async def decide(draft_id: str, who: User, fields: Form) -> RedirectResponse:
+        if fields.get("action") == "reject":
+            done = await run_in_threadpool(store.reject, draft_id, who)
+            return back(done="rejected") if done else back(problem="handled")
+        if fields.get("action") != "approve":
+            raise HTTPException(400, "unknown action")
+        try:
+            await run_in_threadpool(
+                lambda: approve(hubspot, store, draft_id, who=who,
+                                subject=" ".join(fields.get("subject", "").split())[:200],
+                                # Browsers send line ends as CRLF.
+                                message=fields.get("message", "").replace("\r\n", "\n")[:5000]))
+        except ApprovalError as error:
+            return back(problem=error.code)
+        return back(done="approved")
+
+    @router.get("/monitoring")
+    def monitoring(_: User) -> HTMLResponse:
+        now = datetime.now(UTC)
+        since = now - timedelta(days=MONITOR_DAYS)
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        body = pages.monitoring(store.run_summary(since), store.decisions(since),
+                                store.failures(since), store.latest_runs(),
+                                store.spent_since(today),
+                                settings.daily_budget_usd, MONITOR_DAYS)
+        return show("/monitoring", "Every run, and what it cost",
+                    "See what ran, who did the work, and how the demo recovered when something "
+                    "failed.", body)
+
+    return router
+
+
+# The address carries only a code, so a link can't put its own words on the page.
+NOTICES = {
+    "found": "New drafts are ready below.",
+    "none": "No new account has been quiet for 180 days or more.",
+    "reset": "The demo is back at the start.",
+    "approved": "Approved. The task is in HubSpot.",
+    "rejected": "Rejected. This account is left alone for 180 days.",
+    "hubspot": "HubSpot did not answer properly. Nothing is lost, and it is safe to try again.",
+    "handled": "Someone already handled this draft, or is doing it now.",
+    "empty": "The subject and message can't be empty.",
+}

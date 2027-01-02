@@ -1,0 +1,18 @@
+[
+ {"query":"wholesale food orders by email","expected":"food-order-portal"},
+ {"query":"restaurant supplier typing orders into ERP","expected":"food-order-portal"},
+ {"query":"college admissions chatbot","expected":"college-enquiry-assistant"},
+ {"query":"students asking the same questions about courses and fees","expected":"college-enquiry-assistant"},
+ {"query":"university helpdesk","expected":"college-enquiry-assistant"},
+ {"query":"logistics company slow quotes","expected":"freight-quoting"},
+ {"query":"shipping rates transport","expected":"freight-quoting"},
+ {"query":"haulage pricing","expected":"freight-quoting"},
+ {"query":"medical appointments missed","expected":"clinic-booking"},
+ {"query":"hospital no-shows","expected":"clinic-booking"},
+ {"query":"leases and supplier contracts renewal dates","expected":"contract-search"},
+ {"query":"questions answered from documents","expected":"contract-search"},
+ {"query":"real estate paperwork","expected":"contract-search"},
+ {"query":"factory machine maintenance reports","expected":"service-reports"},
+ {"query":"field engineers mobile app","expected":"service-reports"},
+ {"query":"voice notes to text","expected":"service-reports"}
+]

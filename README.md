@@ -4,7 +4,8 @@ A website enquiry comes in. Claude scores it, and HubSpot gets the contact, the 
 when the lead is worth one, and a note that explains the score to the sales rep.
 
 It also works on the customers you already have: it finds accounts that went quiet, works out a
-reason to get in touch, and leaves a drafted message as a HubSpot task for a person to check.
+reason to get in touch, and drafts a message. A person approves it on a web page, and only then
+it becomes a HubSpot task.
 
 ## Try it in two minutes, with no accounts
 
@@ -33,6 +34,10 @@ hubspot-lead-demo --no-ai reactivate --simulated --save
 pytest
 ```
 
+To see the web pages with made-up accounts, run
+`hubspot-lead-demo --no-ai serve --simulated`, open the address it prints, and sign in with any
+name and the password it prints.
+
 With `ANTHROPIC_API_KEY` set, `hubspot-lead-demo demo` uses Claude for the scoring. `reactivate` uses it for the
 drafts.
 To use a real HubSpot account, follow [docs/SETUP.md](docs/SETUP.md).
@@ -50,16 +55,33 @@ flowchart LR
   H -->|signed webhook| W[Signature check and log]
 ```
 
+```mermaid
+flowchart LR
+  Q[Quiet accounts from HubSpot] --> A[Claude agent]
+  A <-->|get_account_history| H[(HubSpot deals and notes)]
+  A <-->|search_case_studies| K[Case studies]
+  A -->|submit_draft| V{Checks in code}
+  V -->|reasons| A
+  V -->|passed| D[(Database: waiting drafts)]
+  D --> P[A person edits, approves or rejects]
+  P -->|approved| T[HubSpot task]
+```
+
 | File in `src/hubspot_lead_demo` | What it does |
 |---|---|
 | `hubspot.py` | HubSpot client: retries, upsert, search, links between records |
 | `qualifier.py` | Asks Claude for marks, turns them into a tier, falls back to rules |
 | `pipeline.py` | The steps for one lead, and the custom properties |
 | `reactivation.py` | Finds quiet accounts, drafts a message, saves it as a task |
-| `claude.py` | The one place that calls Claude |
-| `app.py`, `webhooks.py` | HTTP service and webhook signature check |
+| `agent.py` | Claude looks things up, drafts, and corrects the draft when a check fails |
+| `knowledge.py`, `case_studies/` | Keyword search (BM25) over six made-up case studies |
+| `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
+| `store.py` | Database: waiting drafts, decisions and a log of AI runs |
+| `web.py`, `pages.py` | The web pages: scoring, approval, results, monitoring |
+| `evaluate.py`, `eval_cases/` | Test cases that compare Claude with the rules |
+| `app.py`, `server.py`, `webhooks.py` | HTTP service, its hosted version, webhook signature check |
 | `fake_hubspot.py` | Simulated HubSpot for the demo and tests |
-| `cli.py` | The `demo`, `setup`, `send`, `reactivate`, `seed` and `serve` commands |
+| `cli.py` | The commands: `demo`, `check`, `setup`, `send`, `reactivate`, `seed`, `evaluate`, `serve` |
 
 ## Scoring
 
@@ -82,12 +104,47 @@ The weights and limits are starting values, not tuned on real leads.
 2. **Check:** leave out accounts with an open deal, accounts that got a reconnect task in the same
    period, and contacts who unsubscribed or whose address bounced.
 3. **Rank:** past customers with the most won business come first. `--limit` sets how many.
-4. **Draft:** Claude picks a reason from the deal history and writes a short email. Without
-   Claude, a template does it.
-5. **Hand over:** with `--save`, each draft becomes an email task on the company and contact.
-   Without it, you only see a preview.
+4. **Draft:** Claude looks up the account's deals and notes, searches the case studies, and writes
+   a short email. Code checks it for placeholders, numbers that are in no source, case studies it
+   never looked up, and quoted internal notes. A draft that fails goes back with the reasons.
+   Without Claude, a template does it.
+5. **Hand over:** on the approval page, a person edits, approves or rejects each draft, and an
+   approved one becomes an email task in HubSpot. The command does the same without the page:
+   `--save` creates the tasks, and without it you only see a preview.
 
 It never sends an email. A salesperson checks the draft and decides.
+
+## Does Claude beat the rules?
+
+`hubspot-lead-demo evaluate` runs 24 enquiries, 16 case study searches and 4 quiet accounts, and
+prints quality, cost and time. The **Compare results** page shows each enquiry. Results so far:
+
+| Measure | Rules | Claude |
+|---|---|---|
+| Right tier (24 enquiries) | 8 | not measured yet |
+| Right decision on creating a deal | 10 | not measured yet |
+| Hot leads scored cold (of 7) | 4 | not measured yet |
+| Right case study first (16 searches) | 11 | uses the same search |
+| Right case study in the top three | 12 | uses the same search |
+
+The enquiries and their expected answers were written for this demo, not taken from real sales
+data. They show whether a change helps or hurts, not how accurate the scores would be in a real
+business. Costs are estimates: tokens used times list price.
+
+## Running it
+
+- **Control:** a draft reaches HubSpot only after a signed-in person approves it. A
+  scored enquiry is written at once, as it would be from a website form. The
+  name typed at sign-in is saved with the decision. Two people approving the same draft create one
+  task.
+- **Cost:** every AI run is logged with tokens, cost, time and errors. At `DAILY_AI_BUDGET_USD`
+  (2 by default), rules and templates take over until the next day, UTC.
+- **Failure:** if HubSpot fails during an approval, the draft goes back to waiting. Trying again
+  first looks for a task that was already created.
+- **Monitoring:** `/monitoring` shows cost, failures and what people did with the drafts.
+  `/healthz` answers 503 when the database is down.
+- **Privacy:** the run log holds IDs and numbers only. The drafts table does hold the contact's
+  email address and the message.
 
 ## Design decisions
 
@@ -95,11 +152,14 @@ It never sends an email. A salesperson checks the draft and decides.
 |---|---|
 | HubSpot API version `2026-03` | HubSpot has announced that support for v1-v3 ends in September 2027 |
 | The model scores, code decides | The rules can be read, tested and changed without touching a prompt |
-| The enquiry is treated as untrusted | A visitor can type instructions. The model has no tools, and its reply must fit a fixed format. An enquiry could still sway its own score |
+| The enquiry is treated as untrusted | A visitor can type instructions. Scoring has no tools, and its reply must fit a fixed format. An enquiry could still sway its own score |
 | Name and email fields are not sent to Claude | They aren't needed for scoring. Anything typed in the message itself is sent |
 | Drafts become tasks, never emails | A wrong message to a past customer costs more than a minute of checking |
 | "Quiet" uses HubSpot's Last Contacted date | By HubSpot's definition it ignores notes and tasks, so the demo's own records don't reset it |
-| Deal history goes to Claude without the contact's name and email | They aren't needed for the draft. Code adds the greeting. Company and deal names and lost reasons are sent |
+| Deal history goes to Claude without the contact's name and email | They aren't needed for the draft. Code adds the greeting. Company and deal names, lost reasons and notes are sent |
+| Notes are cleaned before Claude sees them | Email addresses, phone numbers and the contact's first name are removed. Other personal details typed into a note are not recognised |
+| The agent has three narrow tools | It can read one account, search case studies and hand in a draft. It cannot write to HubSpot or send anything |
+| Keyword search instead of embeddings | Six short documents don't need another service. The search cases show where it misses, which is the reason to change it |
 | Rules take over if Claude fails | An AI outage must not lose a lead |
 | `ai_last_lead_id` is written last | It marks the lead as done, so an interrupted lead can be sent again |
 | Creates are not retried after a 5xx | The first try may have worked, and a retry could make a duplicate |
@@ -107,11 +167,17 @@ It never sends an email. A salesperson checks the draft and decides.
 ## Known limits
 
 - An account looks quiet if nobody logged their calls and emails in HubSpot.
-- Reasons come only from the deal history in HubSpot. It doesn't look for outside news.
+- Reasons come only from deals, notes and case studies. It doesn't look for outside news.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.
 - A task has an assignee only if the company has an owner in HubSpot.
-- Tested in a HubSpot test account with keyword scoring and template drafts. Scoring and drafts by
-  Claude have not been run live yet.
+- Scoring by rules and template drafts were tested in a HubSpot test account. Claude has not been
+  run live yet: its scoring, the agent and its error handling have only run against scripted
+  answers in the tests. The pages have only run against the simulated HubSpot.
+- Hosting is prepared, but not tried on a real host. The Docker image has not been built yet.
+- The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
+  the same moment can add to that.
+- All users share one password, and wrong attempts are slowed down but not blocked. For production, use the
+  company's single sign-on.
 - If HubSpot takes longer than the 8-second wait to create its own company for a new contact, the
   demo creates one too, which leaves a duplicate.
 - HubSpot doesn't enforce unique company domains, and search can lag. Two new leads from the same
@@ -120,5 +186,5 @@ It never sends an email. A salesperson checks the draft and decides.
 - Only a contact's most recent lead is remembered as done. Sending an older one again adds a note,
   but no second deal.
 - Webhooks are checked and logged. Nothing acts on them yet.
-- `/leads` answers after all HubSpot calls finish. For production, put a queue in front, and add
-  monitoring and a data retention policy.
+- `/leads` answers after all HubSpot calls finish. For production, put a queue in front, and
+  add a data retention policy.

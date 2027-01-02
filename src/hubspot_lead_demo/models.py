@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .claude import Usage
+
 Tier = Literal["hot", "warm", "cold"]
 
 # Personal mailbox providers: their domain says nothing about the lead's company.
@@ -70,7 +72,11 @@ class Qualification(BaseModel):
     tier: Tier
     summary: str
     next_step: str
+    fit: int
+    intent: int
+    urgency: int
     source: Literal["claude", "rules"]
+    usage: Usage = Field(default_factory=Usage, exclude=True)
 
 
 class SyncResult(BaseModel):

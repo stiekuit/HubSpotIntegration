@@ -16,7 +16,7 @@ from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.models import Assessment, Lead
 from hubspot_lead_demo.pipeline import LeadPipeline
 from hubspot_lead_demo.qualifier import Qualifier, decide
-from hubspot_lead_demo.reactivation import Draft, Reactivator, add_samples
+from hubspot_lead_demo.reactivation import Reactivator, add_samples
 
 HOT, WARM, COLD = DEMO_LEADS
 URL = "https://demo.example/webhooks/hubspot"
@@ -52,7 +52,8 @@ class StubClaude:
             self.requests.append(kwargs)
             if isinstance(output, Exception):
                 raise output
-            return SimpleNamespace(stop_reason=stop_reason, parsed_output=output)
+            return SimpleNamespace(stop_reason=stop_reason, parsed_output=output, model="",
+                                   usage=SimpleNamespace(input_tokens=1000, output_tokens=100))
 
         self.beta = SimpleNamespace(messages=SimpleNamespace(parse=parse))
 
@@ -321,17 +322,7 @@ def test_nobody_who_cannot_be_emailed_is_suggested(quiet, fake, field, value):
 def test_samples_can_be_added_twice(quiet, client, fake):
     add_samples(client, "default", NOW)
     assert {k: len(v) for k, v in fake.records.items()} == {
-        "contacts": 2, "companies": 2, "deals": 2}
-
-
-def test_claude_drafts_without_seeing_the_contact(quiet, client, fake):
-    stub = StubClaude(Draft(reason="r", subject="s", message="<b>hello</b>"))
-    report = Reactivator(client, stub, "m", now=NOW).run(save=True)
-    s = report.suggestions[0]
-    assert s.source == "claude" and s.email_text.startswith("Hi Naledi,")
-    sent = str(stub.requests)
-    assert "Harbour Foods" in sent and "Naledi" not in sent and "example.com" not in sent
-    assert "<b>hello" not in fake.records["tasks"][s.task_id]["properties"]["hs_task_body"]
+        "contacts": 2, "companies": 2, "deals": 2, "notes": 2}
 
 
 def test_lost_reason_stays_out_of_the_customer_message(quiet):
