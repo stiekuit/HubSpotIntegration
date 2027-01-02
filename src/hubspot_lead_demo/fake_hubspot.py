@@ -84,6 +84,9 @@ class FakeHubSpot:
         method = request.method
         if method == "POST" and not rest:
             props = body["properties"]
+            if kind == "contacts" and str(props.get("email", "")).endswith(".example"):
+                # The real HubSpot refused such an address in a live test.
+                return self._error(400, "Property values were not valid")
             for name in UNIQUE.get(kind, set()):
                 if any(r["properties"].get(name) == props.get(name) for r in table.values()):
                     return self._error(409, f"{name} is already in use")

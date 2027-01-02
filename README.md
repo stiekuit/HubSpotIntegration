@@ -176,10 +176,11 @@ Costs are estimates: tokens used times list price.
 - Reasons come only from deals, notes and case studies. It doesn't look for outside news.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.
 - A task has an assignee only if the company has an owner in HubSpot.
-- Scoring by rules and template drafts were tested in a HubSpot test account. Claude has run live
-  only on made-up enquiries and accounts, with the simulated HubSpot. What happens when Claude
-  fails has only been tested with scripted answers, and the pages have only run against the
-  simulated HubSpot.
+- The whole flow has run once from a PC against a HubSpot test account: Claude scored two enquiries,
+  and a person approved one of Claude's drafts, which became a task. What happens when Claude fails
+  has only been tested with scripted answers.
+- A double click is caught when one copy of the app is running. Several copies could still save a
+  second note, or pay for the same draft twice.
 - The demo runs online with the simulated HubSpot. It has not run online against a real account, and
   the Docker image has not been built yet.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at

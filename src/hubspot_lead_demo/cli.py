@@ -26,11 +26,11 @@ from .reactivation import Reactivator, Report, add_samples
 from .store import Store
 
 DEMO_LEADS = [
-    Lead(email="thandi@northwind-logistics.example", first_name="Thandi", last_name="M",
+    Lead(email="thandi@northwind.example.com", first_name="Thandi", last_name="M",
          company="Northwind Logistics", job_title="Head of Operations",
          message="We need a HubSpot integration with an AI agent this quarter. "
                  "Budget is approved. Can we get a proposal and a demo?"),
-    Lead(email="sam@brightpath.example", first_name="Sam", company="Brightpath",
+    Lead(email="sam@brightpath.example.com", first_name="Sam", company="Brightpath",
          job_title="Marketing Manager", message="Could you send pricing for CRM automation?"),
     Lead(email="student@gmail.com", first_name="Alex",
          message="I am writing an essay about chatbots. Any tips?"),

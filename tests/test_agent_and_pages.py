@@ -4,6 +4,8 @@ these tests show what the code does with an answer, not how good Claude's answer
 import json
 import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ from hubspot_lead_demo.fake_hubspot import FakeHubSpot
 from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.knowledge import Library
 from hubspot_lead_demo.models import Assessment
+from hubspot_lead_demo.pages import EXAMPLES
 from hubspot_lead_demo.qualifier import Qualifier
 from hubspot_lead_demo.reactivation import (
     ApprovalError,
@@ -358,17 +361,43 @@ def test_no_configured_password_lets_nobody_in(hubspot, tmp_path, monkeypatch):
 
 def test_scoring_page(web):
     t = token(web)
-    form = {"token": t, "email": "Ann@shop.example", "job_title": "Owner",
+    form = {"token": t, "email": "Ann@shop.example.com", "job_title": "Owner",
             "message": "Budget is approved, we need a quote <b>this month</b>"}
     page = web.post("/score", data=form).text
     assert "9 x 4 = 36" in page and "82" in page and "Hot" in page and "created" in page
     assert "<b>this month" not in page
-    assert "Already processed" in web.post("/score", data=form).text
+    again = web.post("/score", data=form).text
+    assert "Already scored" in again and "9 x 4 = 36" in again and "82" in again
     assert "Check the email" in web.post("/score", data={**form, "email": "nope"}).text
     assert "address is personal" in web.post("/score", data={**form, "email": "a@gmail.com"}).text
     assert web.post("/score", data={**form, "token": ""}).status_code == 403
     assert "essay" in web.get("/score?example=2").text
     assert web.get("/score?example=-9").status_code == 200
+
+
+def test_examples_are_accepted_and_a_refused_address_says_so(web):
+    form = {"token": token(web), "job_title": "", "message": "We need a quote"}
+    for _, email, *_ in EXAMPLES:
+        assert "created" in web.post("/score", data={**form, "email": email}).text
+    page = web.post("/score", data={**form, "email": "ann@shop.example"}).text
+    assert "HubSpot refused these details" in page and "safe to try again" not in page
+
+
+def test_overlapping_searches_draft_each_account_once(web, monkeypatch):
+    written = []
+
+    def slow(account, library):
+        time.sleep(0.1)
+        written.append(account.name)
+        return Draft(**GOOD)
+
+    monkeypatch.setattr("hubspot_lead_demo.reactivation.draft_with_rules", slow)
+    form = {"token": token(web)}
+    with ThreadPoolExecutor(2) as pool:
+        pages = [a.text for a in pool.map(lambda _: web.post("/find", data=form), range(2))]
+    assert len(written) == 2
+    assert sum("New drafts are ready" in p for p in pages) == 1
+    assert sum("drafts below are waiting" in p for p in pages) == 1
 
 
 def test_results_page_never_invents_numbers_for_claude(web, monkeypatch, tmp_path):
@@ -405,11 +434,32 @@ def test_the_whole_visit(web):
     assert "The task is in HubSpot" in page and "approved" in page
     page = web.post(f"/drafts/{second}", data={"token": t, "action": "reject"}).text
     assert "No drafts are waiting" in page
-    assert "No new account" in web.post("/find", data={"token": t}).text
+    page = web.post("/find", data={"token": t}).text
+    assert "The search worked" in page and "Start the demo again at the end" in page
+    assert "<b>Harbour Foods</b> already has a recent reconnect task." in page
+    assert "<b>Ridgeway College</b> had a draft rejected recently." in page
+    assert "left alone</h2>" not in web.get("/drafts").text
     page = web.get("/monitoring").text
     assert "draft a message" in page and "a template" in page
     web.post("/reset", data={"token": t})
     assert "Harbour Foods" in web.post("/find", data={"token": t}).text
+
+
+def test_deleting_the_task_lets_an_account_be_found_again(hubspot, fake, store):
+    def search():
+        return Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+
+    search()
+    for draft in store.drafts(waiting=True):
+        approve(hubspot, store, draft["id"], subject="Hi", message="a", who="mia")
+    assert {s.why for s in search().skipped} == {"already has a recent reconnect task"}
+    gone = next(d["task_id"] for d in store.drafts(waiting=False)
+                if d["company_name"] == "Harbour Foods")
+    del fake.records["tasks"][gone]
+    fake.links = {link for link in fake.links if gone not in link}
+    report = search()
+    assert [s.account.name for s in report.suggestions if s.queued] == ["Harbour Foods"]
+    assert [s.name for s in report.skipped] == ["Ridgeway College"]
 
 
 def test_unedited_approval_counts_as_is(web):

@@ -1,7 +1,8 @@
-"""The database: every AI run, and the drafts that wait for a person.
+"""The database: every AI run, each enquiry's score, and the drafts that wait for a person.
 
 SQLite on a PC, PostgreSQL when hosted. The SQL is written to work on both.
 No enquiry text, names or emails go into the run log. Drafts hold what the approver must see.
+A score holds the summary that is also in the HubSpot note, for SCORE_DAYS.
 """
 
 import json
@@ -9,12 +10,14 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .claude import Usage
+from .models import SyncResult
 
 Row = dict[str, Any]
+SCORE_DAYS = 30
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS runs (
@@ -24,6 +27,10 @@ SCHEMA = [
         seconds DOUBLE PRECISION NOT NULL, calls INTEGER NOT NULL, tool_calls INTEGER NOT NULL,
         tool_errors INTEGER NOT NULL, error TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS runs_at ON runs (at)",
+    """CREATE TABLE IF NOT EXISTS scores (
+        lead_id TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS last_search (
+        id TEXT PRIMARY KEY, skipped TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS drafts (
         id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         status TEXT NOT NULL, company_id TEXT NOT NULL, company_name TEXT NOT NULL,
@@ -122,6 +129,20 @@ class Store:
         return self._all("""SELECT at, kind, source, seconds, cost_usd, error FROM runs
             ORDER BY at DESC LIMIT ?""", limit)
 
+    # Scores, so that a form sent twice can show its first answer
+
+    def save_score(self, result: SyncResult) -> None:
+        with self._connect() as run:
+            run("DELETE FROM scores WHERE at < ?",
+                stamp(datetime.now(UTC) - timedelta(days=SCORE_DAYS)))
+            run("""INSERT INTO scores (lead_id, at, result) VALUES (?, ?, ?)
+                ON CONFLICT (lead_id) DO UPDATE SET at = excluded.at, result = excluded.result""",
+                result.lead_id, stamp(), result.model_dump_json())
+
+    def score(self, lead_id: str) -> SyncResult | None:
+        rows = self._all("SELECT result FROM scores WHERE lead_id = ?", lead_id)
+        return SyncResult.model_validate_json(rows[0]["result"]) if rows else None
+
     # Drafts
 
     def add_draft(self, draft: Row) -> bool:
@@ -152,16 +173,22 @@ class Store:
                 ORDER BY updated_at DESC LIMIT ?""", limit)
         return [self._open(row) for row in rows]
 
-    def block_reason(self, company_id: str, since: datetime) -> str:
-        """Why this company should not get another draft now. Empty when it may."""
-        rows = self._all("""SELECT status FROM drafts WHERE company_id = ?
+    def last_draft(self, company_id: str, since: datetime) -> Row | None:
+        """The newest draft that is still open, or was decided since then."""
+        rows = self._all("""SELECT status, task_id FROM drafts WHERE company_id = ?
             AND (status IN ('pending', 'approving') OR updated_at >= ?)
             ORDER BY created_at DESC LIMIT 1""", company_id, stamp(since))
-        if not rows:
-            return ""
-        return {"rejected": "had a draft rejected recently",
-                "approved": "already has a recent reconnect task",
-                }.get(rows[0]["status"], "has a draft waiting for approval")
+        return rows[0] if rows else None
+
+    def save_search(self, skipped: list[Row]) -> None:
+        """The accounts that the newest search left alone, each with a name and why."""
+        with self._connect() as run:
+            run("""INSERT INTO last_search (id, skipped) VALUES ('last', ?)
+                ON CONFLICT (id) DO UPDATE SET skipped = excluded.skipped""", json.dumps(skipped))
+
+    def last_search(self) -> list[Row]:
+        rows = self._all("SELECT skipped FROM last_search")
+        return json.loads(rows[0]["skipped"]) if rows else []
 
     def claim(self, draft_id: str, subject: str, message: str, who: str, stale: datetime) -> bool:
         """Take a draft for approval. Only one caller wins. A claim that died can be retaken."""

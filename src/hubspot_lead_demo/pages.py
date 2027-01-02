@@ -32,7 +32,7 @@ font-weight:600;min-height:46px;padding:10px 20px;border-radius:6px;border:1px s
 background:#2443c4;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,.button:hover{background:#16308f;color:#fff}button.quiet,.button.quiet{
 background:#fff;color:#1a2630;border-color:#87929d;font-weight:500}button.quiet:hover,
-.button.quiet:hover{background:#e8edff}.row{display:flex;flex-wrap:wrap;gap:12px;
+.button.quiet:hover{background:#e8edff}button[aria-busy]{opacity:.6;cursor:progress}.row{display:flex;flex-wrap:wrap;gap:12px;
 align-items:center}:focus-visible{outline:3px solid #7c93f2;outline-offset:2px}
 dl{margin:0}dl>div{display:flex;flex-wrap:wrap;gap:2px 12px;padding:10px 0;
 border-bottom:1px solid #e4e8ec}dt{flex:0 0 110px;font-weight:500}dd{margin:0;flex:1 1 200px;
@@ -70,7 +70,8 @@ def e(value: Any) -> str:
 def _document(title: str, body: str, css_class: str = "") -> str:
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(title)}</title>'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<style>{CSS}</style></head><body class="{css_class}">{body}</body></html>')
+            f'<style>{CSS}</style></head><body class="{css_class}">{body}'
+            f'<script>{SCRIPT}</script></body></html>')
 
 
 def page(site: str, path: str, title: str, intro: str, body: str, *, simulated: bool) -> str:
@@ -128,11 +129,36 @@ def start() -> str:
         'simple rules</a> or <a href="/monitoring">what happened on every run</a>.</p>')
 
 
+# Scoring and drafting take a while. Show that, and ignore further clicks until the answer comes.
+# The button is not disabled, because its own name and value must still be sent.
+SCRIPT = """
+document.addEventListener("submit", event => {
+  const page = document.body;
+  if (page.dataset.sent) { event.preventDefault(); return; }
+  page.dataset.sent = "yes";
+  if (event.submitter) {
+    event.submitter.setAttribute("aria-busy", "true");
+    event.submitter.textContent = "Working\u2026";
+  }
+  const note = document.createElement("p");
+  note.className = "note";
+  note.setAttribute("role", "status");
+  note.textContent = "Working on it. This can take up to a minute, so there is no need to " +
+    "press again.";
+  const result = document.getElementById("result");
+  if (result) {  // hide the old answer, but keep it: it may hold the form being sent
+    for (const old of result.children) { old.style.display = "none"; }
+    result.append(note);
+  } else { event.target.append(note); }
+});
+window.addEventListener("pageshow", event => { if (event.persisted) { location.reload(); } });
+"""
+
 EXAMPLES = [
-    ("Ready to buy", "thandi@northwind-logistics.example", "Head of Operations",
+    ("Ready to buy", "thandi@northwind.example.com", "Head of Operations",
      "We need a HubSpot integration with an AI agent this quarter. Budget is approved. "
      "Can we get a proposal and a demo?"),
-    ("Just asking", "sam@brightpath.example", "Marketing Manager",
+    ("Just asking", "sam@brightpath.example.com", "Marketing Manager",
      "Could you send pricing for CRM automation?"),
     ("Not a buyer", "student@gmail.com", "", "I am writing an essay about chatbots. Any tips?"),
 ]
@@ -155,23 +181,24 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
         f'name="message" required maxlength="5000">\n{e(message)}</textarea></div>'
         '<div class="row"><button>Score enquiry</button></div></form>')
     if not result:
-        side = ('<section class="card"><h2>No score yet</h2><p class="soft">Press Score enquiry to '
-                "see the marks, the reason and the HubSpot records.</p></section>")
+        side = ('<section class="card" id="result"><h2>No score yet</h2><p class="soft">Press '
+                "Score enquiry to see the marks, the reason and the HubSpot records.</p></section>")
     else:
         again = (f'<form method="post" action="/score">{hidden}'
                  f'<input type="hidden" name="email" value="{e(email)}">'
                  f'<input type="hidden" name="job_title" value="{e(title)}">'
                  f'<input type="hidden" name="message" value="{e(message)}">'
                  '<button class="quiet">Send the same form again</button></form>')
-        side = f'<section class="card">{_scored(email, result)}{again}</section>'
+        side = f'<section class="card" id="result">{_scored(email, result)}{again}</section>'
     return f'<div class="two">{form}{side}</div>'
 
 
 def _scored(email: str, result: SyncResult) -> str:
     q = result.qualification
-    if result.already_processed or not q:
-        return ('<p class="note"><b>Already processed.</b> The same form arrived twice, so nothing '
-                "new was written.</p>")
+    repeat = ('<p class="note"><b>Already scored.</b> This enquiry was sent before, so nothing new '
+              "was written.</p>") if result.already_processed else ""
+    if not q:
+        return repeat + "<p>The score is on the contact and its note in HubSpot.</p>"
     marks = "".join(
         f'<div class="mark"><span>{name}</span><svg viewBox="0 0 10 1" '
         f'preserveAspectRatio="none" aria-hidden="true"><rect width="{value}" height="1" '
@@ -182,7 +209,7 @@ def _scored(email: str, result: SyncResult) -> str:
     by = "Claude" if q.source == "claude" else "keyword rules"
     deal = ("None, because the enquiry is cold" if not result.deal_id else
             f"{result.deal_id}, {'created' if result.deal_created else 'already there'}")
-    return (
+    return repeat + (
         f'<div class="score"><strong>{q.score}</strong><span class="soft">out of 100</span>'
         f'<span class="tier {q.tier}">{q.tier.title()}</span></div><div>{marks}</div>'
         f"<div><h3>Why</h3><p>{e(q.summary)}</p>"
@@ -239,7 +266,8 @@ def _writer(source: str) -> str:
 
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
-           *, can_reset: bool) -> str:
+           *, can_reset: bool, left_alone: list[Row] | None) -> str:
+    """left_alone is only given straight after a search."""
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     parts = []
     if message:
@@ -251,6 +279,14 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         "<button>Find quiet accounts</button>"
         '<span class="soft small">Drafts up to three messages. With Claude this can take a minute.'
         "</span></form>")
+    if left_alone:
+        again = ("To see them drafted again, select Start the demo again at the end of this page."
+                 if can_reset else
+                 "An approved account can be found again once its reconnect task is deleted in "
+                 "HubSpot. A rejected one comes back after 180 days.")
+        items = "".join(f"<li><b>{e(s['name'])}</b> {e(s['why'])}.</li>" for s in left_alone)
+        parts.append(f'<div class="card"><h2>Accounts left alone</h2><ul>{items}</ul>'
+                     f'<p class="soft small">{again}</p></div>')
     if not waiting:
         parts.append('<p class="card">No drafts are waiting.</p>')
     cards = []
