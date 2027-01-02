@@ -348,8 +348,30 @@ def task_body(draft: Row, approved_by: str = "") -> str:
     )
 
 
+def out_of_date(hubspot: HubSpotClient, draft: Row) -> str:
+    """Why a draft should no longer go out. A draft can wait for weeks, and the search looked at
+    the account only once. Empty when nothing has changed."""
+    contact = hubspot.get("contacts", draft["contact_id"], [
+        "email", "hs_email_optout", "hs_email_hard_bounce_reason_enum"])
+    if not contact or contact["properties"].get("email") != draft["contact_email"]:
+        return "This contact was removed from HubSpot, or has another email address now."
+    if contact["properties"].get("hs_email_optout") == "true":
+        return "This contact has unsubscribed."
+    if contact["properties"].get("hs_email_hard_bounce_reason_enum"):
+        return "Email to this address bounced."
+    company = hubspot.get("companies", draft["company_id"], ["notes_last_contacted"])
+    last = _date(company["properties"].get("notes_last_contacted")) if company else None
+    if last and last > datetime.fromisoformat(draft["created_at"]):
+        return "Someone has contacted this account since the draft was written."
+    for deal_id in hubspot.linked_ids("companies", draft["company_id"], "deals"):
+        deal = hubspot.get("deals", deal_id, ["hs_is_closed"])
+        if deal and deal["properties"].get("hs_is_closed") != "true":
+            return "This account has an open deal now, so sales is already on it."
+    return ""
+
+
 class ApprovalError(Exception):
-    """Why an approval did not go through: handled, empty or hubspot."""
+    """Why an approval did not go through: handled, empty, changed or hubspot."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -370,8 +392,12 @@ def approve(
     try:
         # An earlier try may have made the task and then lost the answer.
         made = datetime.fromisoformat(draft["created_at"])
-        task_id = (recent_task(hubspot, draft["company_id"], made)
-                   or create_task(hubspot, {**draft, "subject": subject, "message": message}, who))
+        task_id = recent_task(hubspot, draft["company_id"], made)
+        if not task_id:
+            if why := out_of_date(hubspot, draft):
+                store.release(draft_id, f"{why} Delete or reject this draft.")
+                raise ApprovalError("changed")
+            task_id = create_task(hubspot, {**draft, "subject": subject, "message": message}, who)
     except HubSpotError as error:
         log.error("approval of draft %s failed: %s", draft_id, error)
         store.release(draft_id, "HubSpot did not accept the task. It is safe to approve again.")

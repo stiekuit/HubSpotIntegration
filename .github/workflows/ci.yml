@@ -27,3 +27,14 @@ jobs:
       - run: ruff check .
       - run: mypy
       - run: pytest
+      - name: Build the container and ask it for its health
+        env:
+          SIMULATED: "1"
+          ADMIN_PASSWORD: only-for-this-check
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+        run: |
+          docker build --tag demo .
+          docker run --detach --name demo --network host \
+            --env SIMULATED --env ADMIN_PASSWORD --env DATABASE_URL demo
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors \
+            http://localhost:8000/healthz || { docker logs demo; exit 1; }
