@@ -84,7 +84,8 @@ company, deal and note to HubSpot too. Cost and failures are under **Monitor run
 
 An account that already has a reconnect task is left out for 180 days. To repeat this with the
 `seed` accounts, delete their tasks in HubSpot first. The page lists the accounts it left alone and
-why. An account whose draft you rejected stays out for 180 days.
+why. An account whose draft you rejected stays out for 180 days. Delete the draft instead if you
+want the account to be found again.
 
 ## 7. Compare Claude with the rules
 

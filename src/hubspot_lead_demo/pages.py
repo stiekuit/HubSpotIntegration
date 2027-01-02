@@ -43,6 +43,9 @@ display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center
 border:6px solid #d5dbe1;border-top-color:#2443c4;animation:turn 1s linear infinite}
 @keyframes turn{to{transform:rotate(1turn)}}@keyframes show{from{opacity:0}}
 @media(prefers-reduced-motion:reduce){.busy i{animation-duration:6s}}
+details{display:flex;flex-wrap:wrap;gap:12px}summary{min-height:46px;padding:10px 8px;
+color:#a33c08;cursor:pointer;font-weight:500}button.danger{background:#a33c08;border-color:#a33c08}
+button.danger:hover{background:#7d2d05}
 .bar form{margin:0}.bar button{min-height:40px;padding:6px 14px;background:none;
 border-color:#87929d}.bar button:hover{background:#2b3a48}.row{display:flex;flex-wrap:wrap;gap:12px;
 align-items:center}:focus-visible{outline:3px solid #7c93f2;outline-offset:2px}
@@ -136,7 +139,7 @@ def start() -> str:
         "the AI wrote.</p>" + _steps([
             ("Code", "Finds accounts with no contact for 180 days"),
             ("AI", "Looks up their history and a similar project, then drafts an email"),
-            ("Person", "Edits, approves or rejects the draft"),
+            ("Person", "Edits, approves, rejects or deletes the draft"),
             ("Code", "Saves an approved draft as a HubSpot task")])
         + '<div><a class="button" href="/drafts">Review the drafts</a></div></section></div>'
         '<p class="soft">Want the evidence first? See <a href="/results">how Claude compares with '
@@ -320,9 +323,15 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
             f'maxlength="200" value="{e(d["subject"])}"></div>'
             f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
             f'maxlength="5000">\n{e(d["message"])}</textarea></div>'
-            '<div class="row"><button name="action" value="approve">Approve and save task</button>'
-            '<button class="quiet" name="action" value="reject" formnovalidate>Reject draft'
-            "</button></div></form>")
+            # The Enter key presses the first button, so that one must be harmless.
+            '<div class="row"><button class="quiet" name="action" value="save">Save changes'
+            '</button><button name="action" value="approve">Approve and save task</button></div>'
+            '<div class="row"><button class="quiet" name="action" value="reject" formnovalidate>'
+            "Reject draft</button><details><summary>Delete draft</summary>"
+            '<button class="danger" name="action" value="delete" formnovalidate>Yes, delete it'
+            "</button></details></div>"
+            '<p class="soft small">Rejecting leaves the account alone for 180 days. Deleting lets '
+            "it be found again.</p></form>")
     if cards:
         parts.append(f'<div class="two">{"".join(cards)}</div>')
     if done:

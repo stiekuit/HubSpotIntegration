@@ -200,17 +200,26 @@ def create_router(
 
     @router.post("/drafts/{draft_id}")
     async def decide(draft_id: str, who: User, fields: Form) -> RedirectResponse:
-        if fields.get("action") == "reject":
+        action = fields.get("action")
+        if action == "reject":
             done = await run_in_threadpool(store.reject, draft_id, who)
             return back(done="rejected") if done else back(problem="handled")
-        if fields.get("action") != "approve":
+        if action == "delete":
+            done = await run_in_threadpool(store.delete, draft_id)
+            return back(done="deleted") if done else back(problem="handled")
+        subject = " ".join(fields.get("subject", "").split())[:200]
+        # Browsers send line ends as CRLF.
+        message = fields.get("message", "").replace("\r\n", "\n")[:5000]
+        if action == "save":
+            if not subject or not message.strip():
+                return back(problem="empty")
+            done = await run_in_threadpool(store.edit, draft_id, subject, message)
+            return back(done="saved") if done else back(problem="handled")
+        if action != "approve":
             raise HTTPException(400, "unknown action")
         try:
-            await run_in_threadpool(
-                lambda: approve(hubspot, store, draft_id, who=who,
-                                subject=" ".join(fields.get("subject", "").split())[:200],
-                                # Browsers send line ends as CRLF.
-                                message=fields.get("message", "").replace("\r\n", "\n")[:5000]))
+            await run_in_threadpool(lambda: approve(hubspot, store, draft_id, who=who,
+                                                    subject=subject, message=message))
         except ApprovalError as error:
             return back(problem=error.code)
         return back(done="approved")
@@ -243,6 +252,8 @@ NOTICES = {
     "none": "The search worked, but no account has been quiet for 180 days or more.",
     "reset": "The demo is back at the start.",
     "approved": "Approved. The task is in HubSpot.",
+    "saved": "Your changes are saved. The draft is still waiting, and nothing went to HubSpot.",
+    "deleted": "Deleted. Find quiet accounts can draft for this account again.",
     "rejected": "Rejected. This account is left alone for 180 days.",
     "hubspot": "HubSpot did not answer properly. Nothing is lost, and it is safe to try again.",
     "refused": "HubSpot refused these details, so trying them again will not help. Check that the "
