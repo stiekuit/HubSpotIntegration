@@ -23,6 +23,9 @@ class FakeHubSpot:
         """auto_company_after: make a nameless company for each new contact's email domain, as
         HubSpot's own setting does, once this many more requests have arrived."""
         self.auto_company_after = auto_company_after
+        self.clear()
+
+    def clear(self) -> None:
         self._due: list[tuple[int, str]] = []
         self.records: dict[str, dict[str, dict[str, Any]]] = {}
         self.links: set[tuple[str, str, str, str]] = set()

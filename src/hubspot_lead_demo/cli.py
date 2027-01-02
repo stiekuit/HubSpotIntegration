@@ -1,24 +1,29 @@
-"""Command line: demo, setup, send, reactivate, seed, serve."""
+"""Command line: demo, setup, send, reactivate, seed, serve, evaluate, check."""
 
 import argparse
 import json
 import logging
 import os
+import secrets
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-import anthropic
 import uvicorn
 from pydantic import ValidationError
 
-from .app import build_pipeline, create_app
-from .config import Settings
+from .app import build_pipeline, build_service, claude_client
+from .budget import Budget
+from .claude import Usage, ask
+from .config import Settings, load_env_file
+from .evaluate import evaluate
 from .fake_hubspot import FakeHubSpot
 from .hubspot import HubSpotClient, HubSpotError
-from .models import Lead, SyncResult
+from .models import Assessment, Lead, SyncResult
 from .reactivation import Reactivator, Report, add_samples
+from .store import Store
 
 DEMO_LEADS = [
     Lead(email="thandi@northwind-logistics.example", first_name="Thandi", last_name="M",
@@ -70,9 +75,14 @@ def show_report(report: Report, days: int) -> None:
     for s in report.suggestions:
         print(f"\n{s.account.name}: quiet for {s.quiet_days} days")
         print(f"  why      {s.draft.reason}")
+        if s.draft.sources:
+            print(f"  related  case study {', '.join(s.draft.sources)}")
         print(f"  to       {s.account.contact_email}")
         print(f"  subject  {s.draft.subject} (drafted by {s.source})")
         print("  " + s.email_text.replace("\n", "\n  ").replace("\n  \n", "\n\n"))
+        if s.usage.calls:
+            print(f"  used     {s.usage.tool_calls} tool calls, about ${s.usage.cost_usd:.3f}"
+                  + (f"; Claude failed: {s.usage.error}" if s.usage.error else ""))
         if s.task_id:
             print(f"  task     {s.task_id} created")
     if report.skipped:
@@ -88,10 +98,13 @@ def show_report(report: Report, days: int) -> None:
 
 
 def reactivate(
-    settings: Settings, client: HubSpotClient, use_ai: bool, args: argparse.Namespace
+    settings: Settings, client: HubSpotClient, use_ai: bool, args: argparse.Namespace,
+    store: Store | None = None,
 ) -> None:
-    claude = anthropic.Anthropic(timeout=60) if use_ai else None
-    report = Reactivator(client, claude, settings.model).run(
+    report = Reactivator(
+        client, claude_client(use_ai), settings.model, store=store,
+        budget=Budget(store, settings.daily_budget_usd),
+    ).run(
         days=args.days, limit=args.limit, save=args.save)
     show_report(report, args.days)
 
@@ -107,6 +120,65 @@ def simulated_reactivate(settings: Settings, use_ai: bool, args: argparse.Namesp
     if args.save:
         print("\nRun again straight away:")
         reactivate(settings, client, use_ai, args)
+
+
+def run_evaluation(settings: Settings, use_ai: bool, output: Path | None) -> None:
+    if use_ai:
+        print("Asking Claude about 24 leads and 4 accounts. This uses API credit.\n")
+    text = []
+    for result in evaluate(claude_client(use_ai), settings.model):
+        text += [result.name, *(f"  {line}" for line in "\n".join(result.lines).split("\n"))]
+        text += ["  to look at:", *(f"    {m}" for m in result.mistakes)] if result.mistakes else []
+        text.append("")
+    if not use_ai:
+        text.append("Claude was not measured: ANTHROPIC_API_KEY is not set, or --no-ai was given.")
+    print("\n".join(text))
+    if output:
+        output.write_text("\n".join(text) + "\n", encoding="utf-8")
+
+
+def check(settings: Settings, use_ai: bool) -> bool:
+    """Is everything connected? Writes nothing to HubSpot. Asks Claude one small question."""
+    good = True
+
+    def report(name: str, problem: str, fix: str = "") -> None:
+        nonlocal good
+        good = good and not problem
+        print(f"{'ok     ' if not problem else 'PROBLEM'}  {name}"
+              + (f": {problem}. {fix}" if problem else ""))
+
+    if settings.hubspot_token:
+        client = HubSpotClient(settings.hubspot_token)
+        try:
+            client.search("companies", [], ["name"], limit=1)
+            report("HubSpot", "")
+        except HubSpotError as error:
+            report("HubSpot", str(error), "See step 1 in docs/SETUP.md.")
+        finally:
+            client.close()
+    else:
+        report("HubSpot", "HUBSPOT_ACCESS_TOKEN is not set", "See docs/SETUP.md.")
+    if claude := claude_client(use_ai):
+        usage = Usage()
+        ask(claude, settings.model, "Assess this enquiry.",
+            {"message": "We need a CRM quote this month."}, Assessment, usage)
+        report("Claude", usage.error, "Credit: https://platform.claude.com/spending/billing")
+    else:
+        report("Claude", "ANTHROPIC_API_KEY is not set", "Rules and templates are used instead.")
+    try:
+        Store(settings.database_url).check()
+        report("Database", "")
+    except Exception as error:  # any driver's error, shown without the address
+        report("Database", type(error).__name__, "Check DATABASE_URL.")
+    return good
+
+
+def run_server(settings: Settings, use_ai: bool, port: int) -> None:
+    if not settings.admin_password:
+        settings = replace(settings, admin_password=secrets.token_urlsafe(12))
+        print(f"Password for this run: {settings.admin_password}")
+    print(f"Open http://127.0.0.1:{port} and sign in as admin. Press Ctrl+C to stop.")
+    uvicorn.run(build_service(settings, use_ai=use_ai), host="127.0.0.1", port=port)
 
 
 def positive(value: str) -> int:
@@ -133,10 +205,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("seed", help="add two made-up quiet accounts to a HubSpot test account")
     serve = commands.add_parser("serve", help="run the HTTP service")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--simulated", action="store_true", help="use the simulated HubSpot")
+    measure = commands.add_parser("evaluate", help="measure quality and cost on fixed cases")
+    measure.add_argument("--output", type=Path, help="also write the result to this file")
+    commands.add_parser("check", help="test the connections to HubSpot, Claude and the database")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its URLs contain email addresses
+    load_env_file(Path(".env"))
     settings = Settings.from_env()
     use_ai = not args.no_ai and bool(os.environ.get("ANTHROPIC_API_KEY"))
     if args.command == "demo":
@@ -145,12 +222,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "reactivate" and args.simulated:
         simulated_reactivate(settings, use_ai, args)
         return 0
+    if args.command == "evaluate":
+        run_evaluation(settings, use_ai, args.output)
+        return 0
+    if args.command == "check":
+        return 0 if check(settings, use_ai) else 1
+    if args.command == "serve" and (args.simulated or settings.simulated):
+        database = "simulated.db" if settings.database_url == Settings.database_url else \
+            settings.database_url
+        run_server(replace(settings, simulated=True, database_url=database), use_ai, args.port)
+        return 0
     if not settings.hubspot_token:
         print("HUBSPOT_ACCESS_TOKEN is not set. See docs/SETUP.md.", file=sys.stderr)
         return 2
 
     client = HubSpotClient(settings.hubspot_token)
-    pipeline = build_pipeline(settings, client, use_ai=use_ai)
+    store = Store(settings.database_url)
+    pipeline = build_pipeline(settings, client, use_ai=use_ai,
+                              budget=Budget(store, settings.daily_budget_usd))
     try:
         if args.command == "setup":
             print("Created:", ", ".join(pipeline.setup()) or "nothing, all properties exist")
@@ -158,13 +247,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             lead = Lead.model_validate(json.loads(args.file.read_text(encoding="utf-8")))
             show(lead, pipeline.process(lead))
         elif args.command == "reactivate":
-            reactivate(settings, client, use_ai, args)
+            reactivate(settings, client, use_ai, args, store)
         elif args.command == "seed":
             names = add_samples(client, settings.pipeline, datetime.now(UTC))
             print("Ready:", ", ".join(names))
             print("HubSpot search can take a minute to show them.")
         else:
-            uvicorn.run(create_app(settings, pipeline), host="127.0.0.1", port=args.port)
+            run_server(settings, use_ai, args.port)
     except (HubSpotError, ValidationError, OSError, json.JSONDecodeError) as error:
         print(f"Failed: {error}", file=sys.stderr)
         return 1

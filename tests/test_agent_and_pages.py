@@ -1,0 +1,451 @@
+"""The agent, the database, the pages and the evaluation. Claude's answers are scripted here:
+these tests show what the code does with an answer, not how good Claude's answers are."""
+
+import json
+import os
+import re
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import anthropic
+import httpx
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+
+from hubspot_lead_demo import server
+from hubspot_lead_demo.agent import MAX_TURNS, Draft, problems, write_draft
+from hubspot_lead_demo.app import build_service, create_app
+from hubspot_lead_demo.budget import Budget
+from hubspot_lead_demo.claude import Usage
+from hubspot_lead_demo.cli import DEMO_LEADS, main
+from hubspot_lead_demo.config import Settings, load_env_file
+from hubspot_lead_demo.evaluate import score_leads, write_drafts
+from hubspot_lead_demo.fake_hubspot import FakeHubSpot
+from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
+from hubspot_lead_demo.knowledge import Library
+from hubspot_lead_demo.qualifier import Qualifier
+from hubspot_lead_demo.reactivation import (
+    ApprovalError,
+    Reactivator,
+    add_samples,
+    approve,
+    without_contact_details,
+)
+from hubspot_lead_demo.store import Store
+from hubspot_lead_demo.web import create_router
+
+NOW = datetime.now(UTC)
+GOOD = {"reason": "They mentioned emailed orders.", "subject": "Orders that arrive by email",
+        "message": "When the portal went live, emailed orders were next. Shall we look at it?",
+        "sources": ["food-order-portal"]}
+
+
+def tool(name, arguments=None, call_id="t1"):
+    return SimpleNamespace(type="tool_use", id=call_id, name=name, input=arguments or {})
+
+
+class ScriptedClaude:
+    """Gives the listed answers in turn. An answer is a list of tool calls, a stop reason or an
+    exception. The last one repeats."""
+
+    def __init__(self, *answers):
+        self.answers, self.requests = list(answers), []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+
+    def create(self, **request):
+        self.requests.append({**request, "messages": list(request["messages"])})
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        reason, content = (answer, []) if isinstance(answer, str) else ("tool_use", answer)
+        return SimpleNamespace(stop_reason=reason, content=content, model="claude-opus-5-6",
+                               usage=SimpleNamespace(input_tokens=1000, output_tokens=100))
+
+    def results(self):
+        """Every tool result sent back to Claude."""
+        return [part for m in self.requests[-1]["messages"] if isinstance(m["content"], list)
+                for part in m["content"] if isinstance(part, dict)]
+
+
+LOOK_UP = [tool("get_account_history"),
+           tool("search_case_studies", {"query": "food orders"}, "t2")]
+
+
+@pytest.fixture
+def fake():
+    return FakeHubSpot()
+
+
+@pytest.fixture
+def hubspot(fake):
+    client = HubSpotClient("t", transport=fake.transport(), sleep=lambda _: None)
+    add_samples(client, "default", NOW)
+    return client
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def store(request, tmp_path):
+    if request.param == "sqlite":
+        return Store(str(tmp_path / "t.db"))
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    made = Store(url)
+    with made._connect() as run:
+        run("DELETE FROM drafts")
+        run("DELETE FROM runs")
+    return made
+
+
+def run_agent(claude, usage=None, secrets=("Budget moved",)):
+    return write_draft(claude, "claude-opus-5-6", account={"company": "Harbour"},
+                       history=lambda: {"past_deals": ["won 2026"]}, library=Library(),
+                       secrets=list(secrets), usage=usage or Usage())
+
+
+# Agent
+
+def test_agent_looks_things_up_then_drafts():
+    claude, usage = ScriptedClaude(LOOK_UP, [tool("submit_draft", GOOD)]), Usage()
+    assert run_agent(claude, usage) == Draft(**GOOD)
+    assert (usage.calls, usage.tool_calls, usage.tool_errors, usage.error) == (2, 3, 0, "")
+    assert usage.cost_usd == pytest.approx(2 * (1000 * 4 + 100 * 20) / 1e6)
+    results = claude.results()
+    assert [r["tool_use_id"] for r in results] == ["t1", "t2"]
+    assert "food-order-portal" in results[1]["content"]
+
+
+def test_rejected_draft_goes_back_with_the_reasons():
+    bad = {**GOOD, "message": "We cut costs by 99%. [Name], call us?", "sources": ["made-up"]}
+    claude, usage = ScriptedClaude(LOOK_UP, [tool("submit_draft", bad)],
+                                   [tool("submit_draft", GOOD)]), Usage()
+    assert run_agent(claude, usage) == Draft(**GOOD)
+    sent = claude.results()[-1]
+    assert sent["is_error"] and "99" in sent["content"] and "made-up" in sent["content"]
+    assert "placeholder" in sent["content"] and usage.tool_errors == 1
+
+
+@pytest.mark.parametrize("call", [
+    tool("delete_everything"), tool("search_case_studies", {"wrong": 1}),
+    tool("submit_draft", {"subject": "only"}), tool("get_account_history", {"id": "other"})])
+def test_bad_tool_calls_are_answered_not_raised(call):
+    claude = ScriptedClaude([call], LOOK_UP, [tool("submit_draft", GOOD)])
+    assert run_agent(claude) == Draft(**GOOD)
+    assert claude.results()[0]["is_error"]
+
+
+def test_agent_gives_up_after_the_turn_limit():
+    claude, usage = ScriptedClaude(LOOK_UP), Usage()
+    assert run_agent(claude, usage) is None
+    assert len(claude.requests) == MAX_TURNS and "no usable draft" in usage.error
+
+
+def test_agent_is_reminded_to_hand_in():
+    claude = ScriptedClaude(LOOK_UP, "end_turn", [tool("submit_draft", GOOD)])
+    assert run_agent(claude) == Draft(**GOOD)
+
+
+@pytest.mark.parametrize("stop", ["refusal", "max_tokens", "schema_enforcement_failed"])
+def test_cut_off_answers_end_the_run(stop):
+    claude, usage = ScriptedClaude(stop), Usage()
+    assert run_agent(claude, usage) is None and stop in usage.error
+    assert usage.cost_usd > 0  # it is billed all the same
+
+
+def no_credit():
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://x.example"))
+    return anthropic.BadRequestError("Your credit balance is too low", response=response, body=None)
+
+
+@pytest.mark.parametrize("error,why", [
+    (no_credit(), "no credit"),
+    (anthropic.APIConnectionError(request=httpx2.Request("POST", "https://x.example")),
+     "could not be reached")])
+def test_api_failures_are_named(error, why):
+    usage = Usage()
+    assert run_agent(ScriptedClaude(error), usage) is None and why in usage.error
+
+
+@pytest.mark.parametrize("change,word", [
+    ({"subject": ""}, "empty"), ({"subject": "x" * 81}, "80"), ({"message": "w " * 121}, "120"),
+    ({"message": "As the budget moved, shall we talk?"}, "internal"),
+    ({"message": "It costs 1,500 now."}, "1500")])
+def test_draft_checks(change, word):
+    found = problems(Draft(**{**GOOD, **change}), facts="won 2026",
+                     known_sources={"food-order-portal"}, secrets=["Budget moved", ""])
+    assert len(found) == 1 and word in found[0]
+
+
+def test_contact_details_are_removed_from_notes():
+    text = without_contact_details(
+        "<p>Omar&#39;s number is +27 82 555 0100, mail omar@x.example. Met omar 2026-05-01</p>",
+        "Omar")
+    assert "omar" not in text.lower() and "555" not in text and "2026-05-01" in text
+
+
+def test_reactivation_by_claude_sends_no_contact_details(hubspot, fake, store):
+    claude = ScriptedClaude(LOOK_UP, [tool("submit_draft", GOOD)])
+    report = Reactivator(hubspot, claude, "m", now=NOW, store=store,
+                         budget=Budget(store, 5)).run(limit=1, save=True)
+    s = report.suggestions[0]
+    assert s.source == "claude" and s.email_text.startswith("Hi Naledi,")
+    sent = str(claude.requests)
+    assert "Naledi" not in sent and "example.com" not in sent
+    assert fake.records["tasks"][s.task_id]
+    (row,) = store.run_summary(NOW - timedelta(days=1))
+    assert (row["runs"], row["by_claude"], row["tool_calls"]) == (1, 1, 3)
+
+
+def test_unreadable_notes_do_not_stop_the_agent(hubspot, monkeypatch):
+    real = hubspot.linked_ids
+
+    def linked(kind, record_id, to_kind):
+        if to_kind == "notes":
+            raise HubSpotError(503, "down")
+        return real(kind, record_id, to_kind)
+
+    monkeypatch.setattr(hubspot, "linked_ids", linked)
+    claude = ScriptedClaude(LOOK_UP, [tool("submit_draft", GOOD)])
+    assert Reactivator(hubspot, claude, "m", now=NOW).run(limit=1).suggestions[0].source == "claude"
+    assert "could not be read" in claude.results()[0]["content"]
+
+
+# Budget and run log
+
+def test_daily_limit_switches_to_templates(hubspot, store):
+    store.record("x", "1", "claude", Usage(cost_usd=2))
+    claude = ScriptedClaude(LOOK_UP)
+    report = Reactivator(hubspot, claude, "m", now=NOW, store=store,
+                         budget=Budget(store, 2)).run(limit=1)
+    assert report.suggestions[0].source == "rules" and not claude.requests
+    assert "daily limit" in store.failures(NOW - timedelta(days=1))[0]["error"]
+
+
+def test_run_log_holds_no_personal_data(store, tmp_path):
+    Qualifier(None, "m", Budget(store, 1)).qualify(DEMO_LEADS[0])
+    with store._connect() as run:
+        logged = str([dict(row) for row in run("SELECT * FROM runs").fetchall()])
+    assert DEMO_LEADS[0].lead_id in logged
+    assert "thandi" not in logged.lower() and "Budget is approved" not in logged
+
+
+# Approval
+
+@pytest.fixture
+def queued(hubspot, store):
+    Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+    return store.drafts(waiting=True)
+
+
+def test_queued_drafts_are_not_offered_again(queued, hubspot, store):
+    assert len(queued) == 2
+    report = Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+    assert not report.suggestions and "waiting for approval" in report.skipped[0].why
+
+
+def test_approval_makes_one_task_with_the_edited_text(queued, hubspot, store, fake):
+    d = queued[0]
+    task_id = approve(hubspot, store, d["id"], subject="New", message="Edited <b>", who="mia")
+    body = fake.records["tasks"][task_id]["properties"]["hs_task_body"]
+    assert "Edited &lt;b&gt;" in body and "approved by mia" in body
+    with pytest.raises(ApprovalError, match="handled"):
+        approve(hubspot, store, d["id"], subject="New", message="Again", who="mia")
+    assert len(fake.records["tasks"]) == 1
+    assert store.decisions(NOW - timedelta(days=1)) == {
+        "rules": {"as is": 0, "edited": 1, "rejected": 0}}
+
+
+def test_failed_approval_can_be_repeated_without_a_second_task(queued, hubspot, store, fake):
+    d, real = queued[0], hubspot.create
+
+    def lost_answer(*a, **k):
+        real(*a, **k)
+        raise HubSpotError(0, "connection failed")
+
+    hubspot.create = lost_answer
+    with pytest.raises(ApprovalError, match="hubspot"):
+        approve(hubspot, store, d["id"], subject=d["subject"], message=d["message"], who="mia")
+    hubspot.create = real
+    assert store.draft(d["id"])["status"] == "pending"
+    task_id = approve(hubspot, store, d["id"], subject=d["subject"], message=d["message"],
+                      who="mia")
+    assert list(fake.records["tasks"]) == [task_id]
+    assert store.decisions(NOW - timedelta(days=1))["rules"]["as is"] == 1
+
+
+def test_only_one_claim_wins_until_it_is_stale(queued, store):
+    i, soon = queued[0]["id"], datetime.now(UTC) + timedelta(minutes=1)
+    past = NOW - timedelta(minutes=5)
+    assert store.claim(i, "s", "m", "a", past) and not store.claim(i, "s", "m", "b", past)
+    assert store.claim(i, "s", "m", "b", soon)
+
+
+def test_rejected_account_is_left_alone(queued, hubspot, store):
+    assert store.reject(queued[0]["id"], "mia") and not store.reject(queued[0]["id"], "mia")
+    report = Reactivator(hubspot, None, "m", now=NOW, store=store).run(queue=True)
+    assert not report.suggestions
+
+
+# Pages
+
+SETTINGS = Settings(admin_password="correct horse battery", simulated=True)
+LOGIN = ("mia", SETTINGS.admin_password)
+
+
+@pytest.fixture
+def web(tmp_path):
+    from dataclasses import replace
+    settings = replace(SETTINGS, database_url=str(tmp_path / "web.db"))
+    return TestClient(build_service(settings, use_ai=False), follow_redirects=True)
+
+
+def token(web):
+    return re.search(r'name="token" value="(\w+)"', web.get("/", auth=LOGIN).text)[1]
+
+
+def test_pages_need_the_password(web):
+    for path in ("/", "/monitoring"):
+        assert web.get(path).status_code == 401
+        assert web.get(path, auth=("mia", "wrong")).status_code == 401
+        assert web.get(path, auth=LOGIN).status_code == 200
+    assert web.post("/find").status_code == 401
+
+
+def test_no_configured_password_lets_nobody_in(hubspot, tmp_path):
+    settings, store = Settings(), Store(str(tmp_path / "x.db"))
+    app = create_app(settings, None, store)
+    app.include_router(create_router(settings, store, hubspot, lambda: None))
+    assert TestClient(app).get("/", auth=("admin", "")).status_code == 401
+
+
+def test_forms_need_the_token(web):
+    assert web.post("/find", auth=LOGIN, data={"token": "x"}).status_code == 403
+    assert web.post("/reset", auth=LOGIN).status_code == 403
+
+
+def test_the_whole_visit(web):
+    t = token(web)
+    page = web.post("/find", auth=LOGIN, data={"token": t}).text
+    assert "Harbour Foods" in page and "Ridgeway College" in page and "simulated" in page
+    assert "food-order-portal" in page and "college-enquiry-assistant" in page
+    first, second = re.findall(r'action="/drafts/(\w+)"', page)
+    page = web.post(f"/drafts/{first}", auth=LOGIN, data={
+        "token": t, "action": "approve", "subject": "Hi", "message": "a\r\nb"}).text
+    assert "The task is in HubSpot" in page and "approved" in page
+    page = web.post(f"/drafts/{second}", auth=LOGIN, data={"token": t, "action": "reject"}).text
+    assert "No drafts are waiting" in page
+    assert "No new account" in web.post("/find", auth=LOGIN, data={"token": t}).text
+    page = web.get("/monitoring", auth=LOGIN).text
+    assert "draft a message" in page and "a template" in page
+    web.post("/reset", auth=LOGIN, data={"token": t})
+    assert "Harbour Foods" in web.post("/find", auth=LOGIN, data={"token": t}).text
+
+
+def test_unedited_approval_counts_as_is(web):
+    import html
+    t = token(web)
+    page = web.post("/find", auth=LOGIN, data={"token": t}).text
+    draft = re.search(r'action="/drafts/(\w+)"', page)[1]
+    subject = html.unescape(re.search(r'name="subject"[^>]*value="([^"]*)"', page)[1])
+    # A browser drops the first line break of a textarea and sends the others as CRLF.
+    message = html.unescape(re.search(r"<textarea[^>]*>\n(.*?)</textarea>", page, re.S)[1])
+    web.post(f"/drafts/{draft}", auth=LOGIN, data={
+        "token": t, "action": "approve", "subject": subject,
+        "message": message.replace("\n", "\r\n")})
+    row = re.search(r"<td>a template</td><td>(\d)</td><td>(\d)</td>",
+                    web.get("/monitoring", auth=LOGIN).text)
+    assert row.groups() == ("1", "0")
+
+
+def test_page_escapes_text_and_ignores_words_in_the_address(web):
+    page = web.get("/?problem=<script>alert(1)</script>", auth=LOGIN)
+    assert "alert(1)" not in page.text
+    assert "default-src 'none'" in page.headers["Content-Security-Policy"]
+
+
+def test_hubspot_failure_is_shown_kindly(hubspot, fake, tmp_path):
+    store = Store(str(tmp_path / "y.db"))
+    app = create_app(SETTINGS, None, store)
+    app.include_router(create_router(SETTINGS, store, hubspot,
+                                     lambda: Reactivator(hubspot, None, "m", store=store)))
+    web = TestClient(app)
+    t = token(web)
+    fake.fail_next = [httpx.Response(401, json={"message": "secret detail"})]
+    page = web.post("/find", auth=LOGIN, data={"token": t}).text
+    assert "did not answer properly" in page and "secret detail" not in page
+
+
+def test_health_reports_a_dead_database(web, monkeypatch):
+    assert web.get("/healthz").status_code == 200
+    monkeypatch.setattr(Store, "check", lambda self: 1 / 0)
+    assert web.get("/healthz").status_code == 503
+
+
+def test_hosted_service_refuses_unsafe_settings(monkeypatch):
+    for name in ("DATABASE_URL", "ADMIN_PASSWORD", "HUBSPOT_ACCESS_TOKEN", "SIMULATED"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL.*ADMIN_PASSWORD.*HUBSPOT"):
+        server.create()
+
+
+# Evaluation, search and commands
+
+def test_evaluation_counts_a_failed_claude_as_wrong_and_stops():
+    def parse(**_):
+        raise no_credit()
+
+    broken = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
+    result = score_leads(broken, "m")
+    assert "no credit" in result.lines[0] and len(result.mistakes) == 2
+    assert "Stopped" in write_drafts(ScriptedClaude(no_credit()), "m").lines[0]
+
+
+def test_evaluation_of_drafts():
+    class Smart(ScriptedClaude):
+        def create(self, **request):
+            account = json.loads(request["messages"][0]["content"])["company"]
+            source = {"Eval Foods": "food-order-portal",
+                      "Eval College": "college-enquiry-assistant",
+                      "Eval Freight": "freight-quoting"}.get(account)
+            searched = len(request["messages"]) > 1
+            self.answers = [[tool("submit_draft", {
+                **GOOD, "sources": [source] if source else []})] if searched
+                else [tool("search_case_studies", {"query": source or "shop"})]]
+            return super().create(**request)
+
+    lines = write_drafts(Smart([]), "claude-opus-5-6").lines
+    assert any("passed the checks: 4 of 4" in line for line in lines)
+    assert any("rightly none: 4 of 4" in line for line in lines)
+
+
+def test_search_ranks_and_can_find_nothing():
+    library = Library()
+    assert library.search("college admissions chatbot")[0].id == "college-enquiry-assistant"
+    assert library.search("zebra") == []
+
+
+def test_evaluate_command(capsys, tmp_path):
+    out = tmp_path / "r.txt"
+    assert main(["--no-ai", "evaluate", "--output", str(out)]) == 0
+    assert "right tier" in out.read_text() and "Claude was not measured" in capsys.readouterr().out
+
+
+def test_check_command_says_what_is_missing(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("HUBSPOT_ACCESS_TOKEN", raising=False)
+    assert main(["--no-ai", "check"]) == 1
+    out = capsys.readouterr().out
+    assert "HUBSPOT_ACCESS_TOKEN" in out and "ok       Database" in out
+
+
+def test_env_file_does_not_override(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    path.write_text("\ufeffA_TEST=file\n# no\nB_TEST='x=y'\nC_TEST=\n", encoding="utf-8")
+    monkeypatch.setenv("A_TEST", "shell")
+    monkeypatch.setenv("B_TEST", "gone")
+    monkeypatch.delenv("B_TEST")
+    load_env_file(path)
+    assert (os.environ["A_TEST"], os.environ["B_TEST"]) == ("shell", "x=y")
+    assert "C_TEST" not in os.environ
+    del os.environ["B_TEST"]

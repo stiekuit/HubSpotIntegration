@@ -1,0 +1,204 @@
+"""The database: every AI run, and the drafts that wait for a person.
+
+SQLite on a PC, PostgreSQL when hosted. The SQL is written to work on both.
+No enquiry text, names or emails go into the run log. Drafts hold what the approver must see.
+"""
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from typing import Any
+
+from .claude import Usage
+
+Row = dict[str, Any]
+
+SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL,
+        source TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL, cost_usd DOUBLE PRECISION NOT NULL,
+        seconds DOUBLE PRECISION NOT NULL, calls INTEGER NOT NULL, tool_calls INTEGER NOT NULL,
+        tool_errors INTEGER NOT NULL, error TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS runs_at ON runs (at)",
+    """CREATE TABLE IF NOT EXISTS drafts (
+        id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        status TEXT NOT NULL, company_id TEXT NOT NULL, company_name TEXT NOT NULL,
+        contact_id TEXT NOT NULL, contact_email TEXT NOT NULL, owner_id TEXT NOT NULL,
+        quiet_days INTEGER NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL,
+        sources TEXT NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL,
+        original TEXT NOT NULL, decided_by TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '', problem TEXT NOT NULL DEFAULT '')""",
+    # Two people pressing the button at once must not queue the same company twice.
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_open_draft ON drafts (company_id)
+        WHERE status IN ('pending', 'approving')""",
+]
+
+
+def stamp(moment: datetime | None = None) -> str:
+    """One fixed format in UTC, so text order is time order."""
+    return (moment or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+class Store:
+    def __init__(self, url: str) -> None:
+        """url: a postgresql:// address, or the path of a SQLite file."""
+        self._url = url
+        self._postgres = url.startswith(("postgres://", "postgresql://"))
+        with self._connect() as run:
+            for statement in SCHEMA:
+                run(statement)
+
+    @contextmanager
+    def _connect(self) -> Iterator[Any]:
+        """One short connection per job, committed at the end. Suits threads and serverless."""
+        connection: Any
+        if self._postgres:
+            import psycopg
+            from psycopg.rows import dict_row
+            # Transaction poolers, common with hosted databases, can't keep prepared statements.
+            connection = psycopg.connect(self._url, row_factory=dict_row, connect_timeout=10,
+                                         prepare_threshold=None)
+        else:
+            connection = sqlite3.connect(self._url, timeout=10)
+            connection.row_factory = sqlite3.Row
+
+        def run(sql: str, *values: Any) -> Any:
+            return connection.execute(sql.replace("?", "%s") if self._postgres else sql, values)
+
+        try:
+            yield run
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _all(self, sql: str, *values: Any) -> list[Row]:
+        with self._connect() as run:
+            return [dict(row) for row in run(sql, *values).fetchall()]
+
+    def check(self) -> None:
+        """Raises when the database can't be reached."""
+        self._all("SELECT 1 AS ok")
+
+    # Runs
+
+    def record(self, kind: str, reference: str, source: str, usage: Usage) -> None:
+        with self._connect() as run:
+            run("""INSERT INTO runs (id, at, kind, reference, source, model, input_tokens,
+                output_tokens, cost_usd, seconds, calls, tool_calls, tool_errors, error)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                uuid.uuid4().hex, stamp(), kind, reference, source, usage.model,
+                usage.input_tokens, usage.output_tokens, usage.cost_usd, usage.seconds,
+                usage.calls, usage.tool_calls, usage.tool_errors, usage.error)
+
+    def spent_since(self, moment: datetime) -> float:
+        rows = self._all("SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM runs WHERE at >= ?",
+                         stamp(moment))
+        return float(rows[0]["usd"])
+
+    def run_summary(self, since: datetime) -> list[Row]:
+        return self._all("""SELECT kind, COUNT(*) AS runs,
+            SUM(CASE WHEN source = 'claude' THEN 1 ELSE 0 END) AS by_claude,
+            SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END) AS failed,
+            SUM(tool_calls) AS tool_calls, SUM(tool_errors) AS tool_errors,
+            SUM(cost_usd) AS cost_usd,
+            AVG(CASE WHEN source = 'claude' THEN cost_usd END) AS cost_each,
+            AVG(CASE WHEN source = 'claude' THEN seconds END) AS seconds_each
+            FROM runs WHERE at >= ? GROUP BY kind ORDER BY kind""", stamp(since))
+
+    def failures(self, since: datetime, limit: int = 20) -> list[Row]:
+        return self._all("""SELECT at, kind, error FROM runs WHERE at >= ? AND error <> ''
+            ORDER BY at DESC LIMIT ?""", stamp(since), limit)
+
+    # Drafts
+
+    def add_draft(self, draft: Row) -> bool:
+        """False when the company already has an open draft."""
+        now = stamp()
+        values = {
+            **draft, "id": uuid.uuid4().hex, "created_at": now, "updated_at": now,
+            "status": "pending", "sources": json.dumps(draft["sources"]),
+            "original": json.dumps([draft["subject"], draft["message"]]),
+        }
+        names = ", ".join(values)
+        marks = ", ".join("?" * len(values))
+        with self._connect() as run:
+            done = run(f"INSERT INTO drafts ({names}) VALUES ({marks}) "  # noqa: S608 - our names
+                       "ON CONFLICT DO NOTHING", *values.values())
+            return bool(done.rowcount == 1)
+
+    def draft(self, draft_id: str) -> Row | None:
+        rows = self._all("SELECT * FROM drafts WHERE id = ?", draft_id)
+        return self._open(rows[0]) if rows else None
+
+    def drafts(self, *, waiting: bool, limit: int = 50) -> list[Row]:
+        if waiting:
+            rows = self._all("""SELECT * FROM drafts WHERE status IN ('pending', 'approving')
+                ORDER BY created_at LIMIT ?""", limit)
+        else:
+            rows = self._all("""SELECT * FROM drafts WHERE status IN ('approved', 'rejected')
+                ORDER BY updated_at DESC LIMIT ?""", limit)
+        return [self._open(row) for row in rows]
+
+    def block_reason(self, company_id: str, since: datetime) -> str:
+        """Why this company should not get another draft now. Empty when it may."""
+        rows = self._all("""SELECT status FROM drafts WHERE company_id = ?
+            AND (status IN ('pending', 'approving') OR updated_at >= ?)
+            ORDER BY created_at DESC LIMIT 1""", company_id, stamp(since))
+        if not rows:
+            return ""
+        return {"rejected": "had a draft rejected recently",
+                "approved": "already has a recent reconnect task",
+                }.get(rows[0]["status"], "has a draft waiting for approval")
+
+    def claim(self, draft_id: str, subject: str, message: str, who: str, stale: datetime) -> bool:
+        """Take a draft for approval. Only one caller wins. A claim that died can be retaken."""
+        with self._connect() as run:
+            done = run("""UPDATE drafts SET status = 'approving', subject = ?, message = ?,
+                decided_by = ?, updated_at = ?, problem = '' WHERE id = ?
+                AND (status = 'pending' OR (status = 'approving' AND updated_at < ?))""",
+                subject, message, who, stamp(), draft_id, stamp(stale))
+            return bool(done.rowcount == 1)
+
+    def approved(self, draft_id: str, task_id: str) -> None:
+        with self._connect() as run:
+            run("UPDATE drafts SET status = 'approved', task_id = ?, updated_at = ? WHERE id = ?",
+                task_id, stamp(), draft_id)
+
+    def release(self, draft_id: str, problem: str) -> None:
+        """Approval failed: put the draft back, and say why."""
+        with self._connect() as run:
+            run("""UPDATE drafts SET status = 'pending', problem = ?, updated_at = ?
+                WHERE id = ?""", problem, stamp(), draft_id)
+
+    def reject(self, draft_id: str, who: str) -> bool:
+        with self._connect() as run:
+            done = run("""UPDATE drafts SET status = 'rejected', decided_by = ?, updated_at = ?
+                WHERE id = ? AND status = 'pending'""", who, stamp(), draft_id)
+            return bool(done.rowcount == 1)
+
+    def clear_drafts(self) -> None:
+        """Only for the simulated demo, so the next visitor can start again."""
+        with self._connect() as run:
+            run("DELETE FROM drafts")
+
+    def decisions(self, since: datetime) -> dict[str, dict[str, int]]:
+        """How people judged the drafts, per writer: the quality signal from real use."""
+        counts: dict[str, dict[str, int]] = {}
+        for row in self._all("""SELECT source, status, subject, message, original FROM drafts
+                WHERE status IN ('approved', 'rejected') AND updated_at >= ?""", stamp(since)):
+            same = [row["subject"], row["message"]] == json.loads(row["original"])
+            outcome = "rejected" if row["status"] == "rejected" else "as is" if same else "edited"
+            per = counts.setdefault(row["source"], {"as is": 0, "edited": 0, "rejected": 0})
+            per[outcome] += 1
+        return counts
+
+    @staticmethod
+    def _open(row: Row) -> Row:
+        return {**row, "sources": json.loads(row["sources"])}

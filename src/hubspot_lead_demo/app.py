@@ -5,26 +5,40 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated
 
 import anthropic
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 from . import webhooks
+from .budget import Budget
 from .config import Settings
+from .fake_hubspot import FakeHubSpot
 from .hubspot import HubSpotClient, HubSpotError
 from .models import Lead, SyncResult
 from .pipeline import LeadPipeline
 from .qualifier import Qualifier
+from .reactivation import Reactivator, add_samples
+from .store import Store
+from .web import create_router
 
 log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings, pipeline: LeadPipeline) -> FastAPI:
-    app = FastAPI(title="HubSpot AI lead demo")
+def create_app(
+    settings: Settings, pipeline: LeadPipeline, store: Store | None = None
+) -> FastAPI:
+    app = FastAPI(title="HubSpot AI lead demo", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
+        if store:
+            try:
+                store.check()
+            except Exception as error:
+                log.exception("database check failed")
+                raise HTTPException(503, "database is not available") from error
         return {"status": "ok"}
 
     @app.post("/leads")
@@ -65,10 +79,44 @@ def create_app(settings: Settings, pipeline: LeadPipeline) -> FastAPI:
     return app
 
 
+def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
+    """The whole service: lead intake, webhooks, approval and monitoring pages."""
+    store = Store(settings.database_url)
+    reset = None
+    if settings.simulated:
+        fake = FakeHubSpot()
+        hubspot = HubSpotClient("simulated", transport=fake.transport())
+
+        def fill() -> None:
+            # The same calls in the same order give the same ids, also in another process.
+            fake.clear()
+            add_samples(hubspot, settings.pipeline, datetime.now(UTC))
+
+        def reset() -> None:
+            fill()
+            store.clear_drafts()
+
+        fill()
+    else:
+        hubspot = HubSpotClient(settings.hubspot_token)
+    claude = claude_client(use_ai)
+    budget = Budget(store, settings.daily_budget_usd)
+    app = create_app(settings, build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget),
+                     store)
+    app.include_router(create_router(
+        settings, store, hubspot,
+        lambda: Reactivator(hubspot, claude, settings.model, store=store, budget=budget),
+        reset=reset))
+    return app
+
+
+def claude_client(use_ai: bool) -> anthropic.Anthropic | None:
+    return anthropic.Anthropic(timeout=60) if use_ai else None
+
+
 def build_pipeline(
     settings: Settings, hubspot: HubSpotClient, *, use_ai: bool,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] = time.sleep, budget: Budget | None = None,
 ) -> LeadPipeline:
-    client = anthropic.Anthropic(timeout=60) if use_ai else None
-    return LeadPipeline(hubspot, Qualifier(client, settings.model),
+    return LeadPipeline(hubspot, Qualifier(claude_client(use_ai), settings.model, budget),
                         pipeline=settings.pipeline, deal_stage=settings.deal_stage, sleep=sleep)

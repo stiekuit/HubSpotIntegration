@@ -4,7 +4,8 @@ import re
 
 import anthropic
 
-from .claude import ask
+from .budget import Budget
+from .claude import Usage, ask
 from .models import Assessment, Lead, Qualification, Tier
 
 SYSTEM = """You assess enquiries for a B2B firm that builds AI and CRM integrations.
@@ -42,20 +43,27 @@ def assess_with_rules(lead: Lead) -> Assessment:
 
 
 class Qualifier:
-    def __init__(self, client: anthropic.Anthropic | None, model: str) -> None:
+    def __init__(
+        self, client: anthropic.Anthropic | None, model: str, budget: Budget | None = None
+    ) -> None:
         self._client = client
         self._model = model
+        self._budget = budget or Budget()
 
     def qualify(self, lead: Lead) -> Qualification:
-        assessment = self._ask_claude(lead) if self._client else None
+        usage = Usage()
+        assessment = None
+        if self._client and self._budget.allows(usage):
+            assessment = self._ask_claude(lead, usage)
+        self._budget.record("score a lead", lead.lead_id, bool(assessment), usage)
         source = assessment or assess_with_rules(lead)
         score, tier = decide(source)
         return Qualification(
             score=score, tier=tier, summary=source.summary, next_step=source.next_step,
-            source="claude" if assessment else "rules",
+            source="claude" if assessment else "rules", usage=usage,
         )
 
-    def _ask_claude(self, lead: Lead) -> Assessment | None:
+    def _ask_claude(self, lead: Lead, usage: Usage) -> Assessment | None:
         assert self._client is not None  # noqa: S101
         # Name and email are not needed to score a lead, so they are not sent.
         enquiry = {
@@ -64,4 +72,4 @@ class Qualifier:
             "job_title": lead.job_title,
             "message": lead.message,
         }
-        return ask(self._client, self._model, SYSTEM, enquiry, Assessment)
+        return ask(self._client, self._model, SYSTEM, enquiry, Assessment, usage)
