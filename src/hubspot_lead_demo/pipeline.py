@@ -11,6 +11,7 @@ from typing import Any
 from .hubspot import HubSpotClient
 from .models import Lead, Qualification, SyncResult
 from .qualifier import Qualifier
+from .replies import Replier
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ class LeadPipeline:
     def __init__(
         self, hubspot: HubSpotClient, qualifier: Qualifier, *, pipeline: str,
         deal_stage: str = "", sleep: Callable[[float], None] = time.sleep,
-        store: Store | None = None,
+        store: Store | None = None, replier: Replier | None = None,
     ) -> None:
         self._hubspot = hubspot
         self._qualifier = qualifier
@@ -47,6 +48,7 @@ class LeadPipeline:
         self._deal_stage = deal_stage
         self._sleep = sleep
         self._store = store
+        self._replier = replier
         self._locks = [threading.Lock() for _ in range(64)]
 
     def setup(self) -> list[str]:
@@ -68,7 +70,8 @@ class LeadPipeline:
     def _process(self, lead: Lead) -> SyncResult:
         """Every step can be repeated. ai_last_lead_id is written last, as the done mark."""
         hs = self._hubspot
-        known = hs.get("contacts", lead.email, ["ai_last_lead_id"], id_property="email")
+        known = hs.get("contacts", lead.email, ["ai_last_lead_id", "ai_lead_score",
+                                                "hubspot_owner_id"], id_property="email")
         first = self._store.score(lead.lead_id) if known and self._store else None
         # HubSpot remembers only the contact's newest lead. Our own record knows the older ones.
         if known and first and first.contact_id == str(known["id"]):
@@ -77,23 +80,31 @@ class LeadPipeline:
             return SyncResult(lead_id=lead.lead_id, contact_id=known["id"],
                               contact_created=False, already_processed=True)
 
+        # Someone who already has an open deal gets no second one.
+        deal_id = self._open_deal(str(known["id"])) if known else None
         q = self._qualifier.qualify(lead)
+        # A short "thank you" must not turn a hot contact cold while their deal is open.
+        before = float(known["properties"].get("ai_lead_score") or 0) if known and deal_id else 0
+        kept = int(before) if before > q.score else None
         details = {"firstname": lead.first_name, "lastname": lead.last_name,
                    "jobtitle": lead.job_title, "company": lead.company}
         contact, created = hs.upsert("contacts", "email", lead.email, {
             # An empty form field must not wipe what sales already recorded.
             **{name: value for name, value in details.items() if value},
-            "ai_lead_score": str(q.score),
-            "ai_lead_tier": q.tier,
+            **({} if kept else {"ai_lead_score": str(q.score), "ai_lead_tier": q.tier}),
         })
         contact_id = contact["id"]
-        company_id = self._company(lead, contact_id)
+        company = self._company(lead, contact_id)
+        company_id = str(company["id"]) if company else None
+        owner_id = ((known or {}).get("properties", {}).get("hubspot_owner_id")
+                    or (company or {}).get("properties", {}).get("hubspot_owner_id") or "")
         if company_id:
             hs.associate("contacts", contact_id, "companies", company_id)
 
-        deal_id, deal_created = None, False
-        if q.tier != "cold":
-            deal_id, deal_created = self._deal(lead)
+        deal_created = False
+        if not deal_id and q.tier != "cold":
+            deal_id, deal_created = self._deal(lead, owner_id)
+        if deal_id:
             hs.associate("deals", deal_id, "contacts", contact_id)
             if company_id:
                 hs.associate("deals", deal_id, "companies", company_id)
@@ -106,17 +117,23 @@ class LeadPipeline:
         if deal_id:
             hs.associate("notes", note["id"], "deals", deal_id)
 
+        # An open deal means that sales is talking to this person, so even a cold message from them
+        # needs an answer.
+        drafted = bool(deal_id and self._replier and self._replier.queue(
+            lead, q, contact_id=contact_id, company_id=company_id, deal_id=deal_id,
+            owner_id=owner_id))
         hs.update("contacts", contact_id, {"ai_last_lead_id": lead.lead_id})
         log.info("lead %s: %s (%s)", lead.lead_id, q.tier, q.score)
         result = SyncResult(
             lead_id=lead.lead_id, contact_id=contact_id, contact_created=created,
             company_id=company_id, deal_id=deal_id, deal_created=deal_created, qualification=q,
+            kept_score=kept, reply_drafted=drafted,
         )
         if self._store:
             self._store.save_score(result)
         return result
 
-    def _company(self, lead: Lead, contact_id: str) -> str | None:
+    def _company(self, lead: Lead, contact_id: str) -> dict[str, Any] | None:
         """Use the company that HubSpot has or is about to make. Create one only if none comes."""
         domain = lead.company_domain
         if not domain:
@@ -134,18 +151,29 @@ class LeadPipeline:
         elif lead.company and not found["properties"].get("name"):
             # Companies that HubSpot makes can be nameless. A name already there is kept.
             self._hubspot.update("companies", found["id"], {"name": lead.company})
-        return str(found["id"])
+        return found
 
     def _existing_company(self, contact_id: str, domain: str) -> dict[str, Any] | None:
         """Look at the contact's own links first, because search can lag behind."""
         for company_id in self._hubspot.linked_ids("contacts", contact_id, "companies"):
-            company = self._hubspot.get("companies", company_id, ["domain", "name"])
+            company = self._hubspot.get("companies", company_id,
+                                        ["domain", "name", "hubspot_owner_id"])
             if company and company["properties"].get("domain") == domain:
                 return company
-        return self._hubspot.find("companies", "domain", domain, ["name"])
+        return self._hubspot.find("companies", "domain", domain, ["name", "hubspot_owner_id"])
 
-    def _deal(self, lead: Lead) -> tuple[str, bool]:
-        """One deal per lead. An existing deal is left alone: sales may have moved it on."""
+    def _open_deal(self, contact_id: str) -> str | None:
+        """The newest open deal of this person in our pipeline."""
+        for deal_id in sorted(self._hubspot.linked_ids("contacts", contact_id, "deals"), key=int,
+                              reverse=True):
+            deal = self._hubspot.get("deals", deal_id, ["hs_is_closed", "pipeline"])
+            if (deal and deal["properties"].get("hs_is_closed") != "true"
+                    and deal["properties"].get("pipeline") == self._pipeline):
+                return deal_id
+        return None
+
+    def _deal(self, lead: Lead, owner_id: str) -> tuple[str, bool]:
+        """At most one deal per lead. An existing deal is left alone: sales may have moved it on."""
         def existing() -> str | None:
             deal = self._hubspot.get(
                 "deals", lead.lead_id, ["source_lead_id"], id_property="source_lead_id"
@@ -161,6 +189,7 @@ class LeadPipeline:
             "pipeline": self._pipeline,
             "dealstage": self._deal_stage,
             "source_lead_id": lead.lead_id,
+            **({"hubspot_owner_id": owner_id} if owner_id else {}),
         })
         return str(deal["id"]), True
 

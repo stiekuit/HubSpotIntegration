@@ -1,4 +1,4 @@
-# Demo script (about 15 minutes)
+# Demo script (about 17 minutes)
 
 **Before you start:** finish the live checklist in [SETUP.md](SETUP.md), open HubSpot on the
 contacts page, run `hubspot-lead-demo serve` and sign in, and use a lead that you haven't sent before. If the internet fails, run
@@ -10,6 +10,7 @@ contacts page, run `hubspot-lead-demo serve` and sign in, and use a lead that yo
 | 1 min | The diagram in the README | "Sales reps lose time reading every enquiry. This reads them first and explains its score." |
 | 2 min | `hubspot-lead-demo send examples/lead.json` | "One enquiry becomes a contact, a company, a deal and a note." |
 | 2 min | The contact and its note in HubSpot | "The rep sees why it scored high, and what to do next." |
+| 2 min | **Review drafts**: the reply to that enquiry | "Claude has drafted the answer. I check it, change it if needed, and approve it." |
 | 1 min | Send the same file again | "Forms get submitted twice. Nothing is duplicated." |
 | 3 min | **Review drafts**, then **Find quiet accounts** | "New leads are half of it. This finds past customers nobody has spoken to. Claude looks up their history and a similar project, then drafts a message." |
 | 2 min | Edit a draft, approve it, and open the task in HubSpot | "Claude can't write to HubSpot. Only this button can, and it records who pressed it." |
@@ -32,9 +33,10 @@ thrown away. `evaluate` compares Claude with plain rules on
 24 enquiries I wrote myself. Before real use, I'd repeat that with leads that sales has judged.
 
 **Can someone trick it by typing instructions in the form?** They might raise their own score.
-They can't make it do anything else: scoring has no tools, and code decides what is written.
+They can't make it do anything else: scoring has no tools, and code decides what is written. They
+could try to steer the drafted reply, which is why a person reads every one.
 
-**Why not send the reconnect emails automatically?** These are past customers, and the CRM may not
+**Why not send the emails automatically?** The CRM may not
 hold the whole story. A person can check a draft in a minute, and can't take back a bad email.
 
 **What would make the reconnect reasons better?** Outside signals, such as company news or a new

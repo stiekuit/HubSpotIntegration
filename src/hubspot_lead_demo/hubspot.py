@@ -15,7 +15,7 @@ BASE_URL = "https://api.hubapi.com"
 VERSION = "2026-03"
 Json = dict[str, Any]
 # HubSpot's fixed ids for links from a task.
-TASK_LINKS = {"contacts": 204, "companies": 192}
+TASK_LINKS = {"contacts": 204, "companies": 192, "deals": 216}
 
 
 class HubSpotError(Exception):
@@ -194,9 +194,14 @@ class HubSpotClient:
 
     def linked_ids(self, kind: str, record_id: str, to_kind: str) -> list[str]:
         """Ids of the linked records. Unlike search, this does not wait for an index."""
-        found = self.request(
-            "GET", f"/crm/objects/{VERSION}/{kind}/{record_id}/associations/{to_kind}"
-        )
+        try:
+            found = self.request(
+                "GET", f"/crm/objects/{VERSION}/{kind}/{record_id}/associations/{to_kind}"
+            )
+        except HubSpotError as error:
+            if error.status == 404:  # the record itself is gone
+                return []
+            raise
         return [str(row["toObjectId"]) for row in found.get("results", [])]
 
     # Set-up

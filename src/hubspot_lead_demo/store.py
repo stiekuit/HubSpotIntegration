@@ -39,9 +39,17 @@ SCHEMA = [
         sources TEXT NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL,
         original TEXT NOT NULL, decided_by TEXT NOT NULL DEFAULT '',
         task_id TEXT NOT NULL DEFAULT '', problem TEXT NOT NULL DEFAULT '')""",
+]
+# Added after the first version. A database made before then gets them when the app starts.
+ADDED = {"kind": "'reconnect'", "lead_id": "''", "deal_id": "''", "enquiry": "''",
+         "reject_reason": "''"}
+INDEXES = [
+    "DROP INDEX IF EXISTS one_open_draft",
     # Two people pressing the button at once must not queue the same company twice.
-    """CREATE UNIQUE INDEX IF NOT EXISTS one_open_draft ON drafts (company_id)
-        WHERE status IN ('pending', 'approving')""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_open_reconnect ON drafts (company_id)
+        WHERE kind = 'reconnect' AND status IN ('pending', 'approving')""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS one_reply ON drafts (lead_id)
+        WHERE kind = 'reply' AND status IN ('pending', 'approving')""",
 ]
 
 
@@ -56,7 +64,15 @@ class Store:
         self._url = url
         self._postgres = url.startswith(("postgres://", "postgresql://"))
         with self._connect() as run:
+            if self._postgres:  # hosted copies can start at once, and would block each other
+                run("SELECT pg_advisory_xact_lock(7283)")
             for statement in SCHEMA:
+                run(statement)
+            have = {column[0] for column in run("SELECT * FROM drafts LIMIT 0").description}
+            for name, default in ADDED.items():
+                if name not in have:
+                    run(f"ALTER TABLE drafts ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
+            for statement in INDEXES:
                 run(statement)
 
     @contextmanager
@@ -155,7 +171,7 @@ class Store:
     # Drafts
 
     def add_draft(self, draft: Row) -> bool:
-        """False when the company already has an open draft."""
+        """False when the company already has an open draft, or the enquiry one."""
         now = stamp()
         values = {
             **draft, "id": uuid.uuid4().hex, "created_at": now, "updated_at": now,
@@ -176,18 +192,23 @@ class Store:
     def drafts(self, *, waiting: bool, limit: int = 50) -> list[Row]:
         if waiting:
             rows = self._all("""SELECT * FROM drafts WHERE status IN ('pending', 'approving')
-                ORDER BY created_at LIMIT ?""", limit)
+                ORDER BY CASE WHEN kind = 'reply' THEN 0 ELSE 1 END, created_at LIMIT ?""", limit)
         else:
             rows = self._all("""SELECT * FROM drafts WHERE status IN ('approved', 'rejected')
                 ORDER BY updated_at DESC LIMIT ?""", limit)
         return [self._open(row) for row in rows]
 
     def last_draft(self, company_id: str, since: datetime) -> Row | None:
-        """The newest draft that is still open, or was decided since then."""
-        rows = self._all("""SELECT status, task_id FROM drafts WHERE company_id = ?
+        """The newest reconnect draft that is still open, or was decided since then."""
+        rows = self._all("""SELECT status, task_id FROM drafts
+            WHERE kind = 'reconnect' AND company_id = ?
             AND (status IN ('pending', 'approving') OR updated_at >= ?)
             ORDER BY created_at DESC LIMIT 1""", company_id, stamp(since))
         return rows[0] if rows else None
+
+    def reply_waits(self, lead_id: str) -> bool:
+        return bool(self._all("""SELECT id FROM drafts WHERE kind = 'reply' AND lead_id = ?
+            AND status IN ('pending', 'approving')""", lead_id))
 
     def save_search(self, skipped: list[Row]) -> None:
         """The accounts that the newest search left alone, each with a name and why."""
@@ -232,10 +253,11 @@ class Store:
             done = run("DELETE FROM drafts WHERE id = ? AND status = 'pending'", draft_id)
             return bool(done.rowcount == 1)
 
-    def reject(self, draft_id: str, who: str) -> bool:
+    def reject(self, draft_id: str, who: str, reason: str = "") -> bool:
         with self._connect() as run:
-            done = run("""UPDATE drafts SET status = 'rejected', decided_by = ?, updated_at = ?
-                WHERE id = ? AND status = 'pending'""", who, stamp(), draft_id)
+            done = run("""UPDATE drafts SET status = 'rejected', decided_by = ?, updated_at = ?,
+                reject_reason = ? WHERE id = ? AND status = 'pending'""",
+                who, stamp(), reason, draft_id)
             return bool(done.rowcount == 1)
 
     def clear_drafts(self) -> None:
@@ -253,6 +275,11 @@ class Store:
             per = counts.setdefault(row["source"], {"as is": 0, "edited": 0, "rejected": 0})
             per[outcome] += 1
         return counts
+
+    def reject_reasons(self, since: datetime) -> list[Row]:
+        return self._all("""SELECT reject_reason AS reason, COUNT(*) AS drafts FROM drafts
+            WHERE status = 'rejected' AND updated_at >= ?
+            GROUP BY reject_reason ORDER BY COUNT(*) DESC, reject_reason""", stamp(since))
 
     @staticmethod
     def _open(row: Row) -> Row:

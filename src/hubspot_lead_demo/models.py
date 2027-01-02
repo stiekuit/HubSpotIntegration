@@ -87,4 +87,6 @@ class SyncResult(BaseModel):
     deal_id: str | None = None
     deal_created: bool = False
     already_processed: bool = False
+    kept_score: int | None = None  # the contact's higher score, kept while its deal is open
+    reply_drafted: bool = False
     qualification: Qualification | None = None

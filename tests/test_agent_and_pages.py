@@ -4,6 +4,7 @@ these tests show what the code does with an answer, not how good Claude's answer
 import json
 import os
 import re
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -23,21 +24,17 @@ from hubspot_lead_demo.charts import nice_top
 from hubspot_lead_demo.claude import Usage
 from hubspot_lead_demo.cli import DEMO_LEADS, main
 from hubspot_lead_demo.config import Settings, load_env_file
-from hubspot_lead_demo.evaluate import score_leads, write_drafts
+from hubspot_lead_demo.evaluate import score_leads, write_drafts, write_replies
 from hubspot_lead_demo.fake_hubspot import FakeHubSpot
+from hubspot_lead_demo.handover import ApprovalError, approve
 from hubspot_lead_demo.hubspot import HubSpotClient, HubSpotError
 from hubspot_lead_demo.knowledge import Library
 from hubspot_lead_demo.models import Assessment, Lead
 from hubspot_lead_demo.pages import EXAMPLES
 from hubspot_lead_demo.pipeline import LeadPipeline
 from hubspot_lead_demo.qualifier import Qualifier
-from hubspot_lead_demo.reactivation import (
-    ApprovalError,
-    Reactivator,
-    add_samples,
-    approve,
-    without_contact_details,
-)
+from hubspot_lead_demo.reactivation import Reactivator, add_samples, without_contact_details
+from hubspot_lead_demo.replies import Replier
 from hubspot_lead_demo.store import Store
 from hubspot_lead_demo.web import create_router
 
@@ -101,6 +98,7 @@ def store(request, tmp_path):
     with made._connect() as run:
         run("DELETE FROM drafts")
         run("DELETE FROM runs")
+        run("DELETE FROM scores")
     return made
 
 
@@ -343,6 +341,125 @@ def test_an_older_enquiry_sent_again_is_still_known(hubspot, fake, store):
     assert len(fake.records["notes"]) == notes
 
 
+# Replies to new enquiries
+
+HOT = DEMO_LEADS[0]
+
+
+def lead_pipeline(hubspot, store, claude=None):
+    return LeadPipeline(hubspot, Qualifier(None, "m"), pipeline="default", store=store,
+                        sleep=lambda _: None, replier=Replier(claude, "m", store, Budget(store, 5)))
+
+
+def test_promising_enquiry_gets_a_reply_to_approve(hubspot, fake, store):
+    company = hubspot.create("companies", {"domain": HOT.company_domain, "name": "N",
+                                           "hubspot_owner_id": "77"})
+    r = lead_pipeline(hubspot, store).process(HOT)
+    (d,) = store.drafts(waiting=True)
+    assert r.reply_drafted and d["kind"] == "reply" and d["enquiry"] == HOT.message
+    assert d["message"].startswith("Hi Thandi,") and not fake.records.get("tasks")
+    task_id = approve(hubspot, store, d["id"], subject="Hello", message="Yes <b>", who="mia")
+    props = fake.records["tasks"][task_id]["properties"]
+    assert props["hs_task_subject"] == "Reply to Northwind Logistics"
+    assert props["hubspot_owner_id"] == "77" and "Yes &lt;b&gt;" in props["hs_task_body"]
+    for kind, i in (("contacts", r.contact_id), ("companies", company["id"]),
+                    ("deals", r.deal_id)):
+        assert ("tasks", task_id, kind, i) in fake.links
+    assert fake.records["deals"][r.deal_id]["properties"]["hubspot_owner_id"] == "77"
+
+
+def test_cold_enquiry_gets_no_reply_draft(hubspot, store):
+    assert not lead_pipeline(hubspot, store).process(DEMO_LEADS[2]).reply_drafted
+    assert store.drafts(waiting=True) == []
+
+
+def test_second_enquiry_joins_the_open_deal_and_keeps_the_higher_score(hubspot, fake, store):
+    pipeline = lead_pipeline(hubspot, store)
+    first = pipeline.process(HOT)
+    deals = len(fake.records["deals"])
+    second = pipeline.process(Lead(email=HOT.email, message="Thanks, bye"))
+    assert second.qualification.tier == "cold" and second.kept_score == first.qualification.score
+    assert second.deal_id == first.deal_id and not second.deal_created
+    assert len(fake.records["deals"]) == deals and len(store.drafts(waiting=True)) == 2
+    contact = fake.records["contacts"][first.contact_id]["properties"]
+    assert contact["ai_lead_tier"] == "hot"
+    fake.records["deals"][first.deal_id]["properties"]["hs_is_closed"] = "true"
+    third = pipeline.process(Lead(email=HOT.email, message="Bye again"))
+    assert third.deal_id is None and contact["ai_lead_tier"] == "cold"
+
+
+def test_each_reply_gets_its_own_task_once(hubspot, fake, store):
+    pipeline = lead_pipeline(hubspot, store)
+    for message in (HOT.message, "We need a quote and a demo"):  # no company: a private address
+        pipeline.process(Lead(email="ana@gmail.com", job_title="Director", message=message))
+    real, drafts = hubspot.create, store.drafts(waiting=True)
+    assert len(drafts) == 2
+
+    def lost_answer(*a, **k):
+        real(*a, **k)
+        raise HubSpotError(0, "connection failed")
+
+    for d in drafts:
+        text = {"subject": d["subject"], "message": d["message"], "who": "mia"}
+        hubspot.create = lost_answer
+        with pytest.raises(ApprovalError, match="hubspot"):
+            approve(hubspot, store, d["id"], **text)
+        hubspot.create = real
+        approve(hubspot, store, d["id"], **text)
+    assert len(fake.records["tasks"]) == 2
+
+
+@pytest.mark.parametrize(("kind", "change", "why"), [
+    ("contacts", {"notes_last_contacted": "2099-01-01T00:00:00Z"}, "already contacted"),
+    ("deals", {"hs_is_closed": "true"}, "closed or removed"), ("contacts", None, "was removed")])
+def test_reply_is_stopped_when_it_is_no_longer_needed(hubspot, fake, store, kind, change, why):
+    r = lead_pipeline(hubspot, store).process(HOT)
+    (d,) = store.drafts(waiting=True)
+    i = r.contact_id if kind == "contacts" else r.deal_id
+    if change:
+        fake.records[kind][i]["properties"].update(change)
+    else:
+        del fake.records[kind][i]
+    with pytest.raises(ApprovalError, match="changed"):
+        approve(hubspot, store, d["id"], subject="Hello", message="Yes", who="mia")
+    assert why in store.draft(d["id"])["problem"]
+
+
+def test_claude_writes_the_reply_without_contact_details(hubspot, store):
+    claude = ScriptedClaude([LOOK_UP[1]], [tool("submit_draft", GOOD)])
+    lead_pipeline(hubspot, store, claude).process(HOT)
+    (d,) = store.drafts(waiting=True)
+    assert d["source"] == "claude" and d["sources"] == ["food-order-portal"]
+    sent = str(claude.requests)
+    assert HOT.email not in sent and "Thandi" not in sent and HOT.message in sent
+    assert [t["name"] for t in claude.requests[0]["tools"]] == [
+        "search_case_studies", "submit_draft"]
+
+
+def test_failed_reply_by_claude_falls_back_to_the_template(hubspot, store):
+    r = lead_pipeline(hubspot, store, ScriptedClaude("refusal")).process(HOT)
+    (d,) = store.drafts(waiting=True)
+    assert r.reply_drafted and d["source"] == "rules"
+    assert [f["kind"] for f in store.failures(NOW - timedelta(days=1))] == ["draft a reply"]
+
+
+def test_a_database_from_before_replies_still_works(tmp_path):
+    from hubspot_lead_demo import store as module
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)
+    for statement in module.SCHEMA:
+        old.execute(statement)
+    old.execute("""CREATE UNIQUE INDEX one_open_draft ON drafts (company_id)
+        WHERE status IN ('pending', 'approving')""")
+    old.execute("""INSERT INTO drafts VALUES ('a', '2026-01-01', '2026-01-01', 'pending', 'c', 'C',
+        'p', 'e', '', 200, 'rules', 'r', '[]', 's', 'm', '["s", "m"]', '', '', '')""")
+    old.commit()
+    old.close()
+    for _ in range(2):  # starting again must change nothing
+        (d,) = Store(path).drafts(waiting=True)
+        assert (d["id"], d["kind"], d["enquiry"]) == ("a", "reconnect", "")
+
+
 def test_deleted_draft_lets_the_account_be_found_again(queued, hubspot, store):
     d = queued[0]
     assert store.delete(d["id"]) and not store.delete(d["id"])
@@ -518,7 +635,7 @@ def test_the_whole_visit(web):
         "token": t, "action": "approve", "subject": "Hi", "message": "a\r\nb"}).text
     assert "The task is in HubSpot" in page and "approved" in page
     page = web.post(f"/drafts/{second}", data={"token": t, "action": "reject"}).text
-    assert "No drafts are waiting" in page
+    assert "No messages are waiting" in page and "No replies are waiting" in page
     page = web.post("/find", data={"token": t}).text
     assert "The search worked" in page and "Start the demo again at the end" in page
     assert "<b>Harbour Foods</b> already has a recent reconnect task." in page
@@ -668,6 +785,37 @@ def test_env_file_does_not_override(tmp_path, monkeypatch):
     assert (os.environ["A_TEST"], os.environ["B_TEST"]) == ("shell", "x=y")
     assert "C_TEST" not in os.environ
     del os.environ["B_TEST"]
+
+
+def test_reply_on_the_pages(web):
+    t = token(web)
+    form = {"token": t, "email": HOT.email, "first_name": "Thandi",
+            "job_title": HOT.job_title, "message": HOT.message}
+    assert "Review the reply" in web.post("/score", data=form).text
+    page = web.get("/drafts").text
+    assert "They wrote" in page and HOT.message in page and "Hi Thandi," in page
+    path = re.search(r'action="(/drafts/\w+)"', page)[1]
+    page = web.post(path, data={"token": t, "action": "reject",
+                                "reason": "Wrong tone or wording"}).text
+    assert "Nobody has answered this enquiry" in page
+    assert "rejected: wrong tone or wording" in page
+    page = web.get("/monitoring").text
+    assert "Why drafts were rejected" in page and "Wrong tone or wording" in page
+
+
+def test_unknown_reject_reason_is_not_kept(web):
+    t = token(web)
+    page = web.post("/find", data={"token": t}).text
+    path = re.search(r'action="(/drafts/\w+)"', page)[1]
+    web.post(path, data={"token": t, "action": "reject", "reason": "my own words"})
+    page = web.get("/monitoring").text
+    assert "No reason given" in page and "my own words" not in page
+
+
+def test_evaluation_of_replies():
+    claude = ScriptedClaude([tool("submit_draft", {**GOOD, "sources": []})])
+    assert "replies that passed the checks: 4 of 4" in write_replies(claude, "m").lines
+    assert "Stopped" in write_replies(ScriptedClaude("refusal"), "m").lines[0]
 
 
 def test_search_says_when_more_accounts_are_quiet(web, monkeypatch):

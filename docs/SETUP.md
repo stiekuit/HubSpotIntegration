@@ -80,7 +80,8 @@ hubspot-lead-demo serve --simulated      # made-up accounts
 Open http://127.0.0.1:8000 and sign in with your name and `ADMIN_PASSWORD`, or with the password it
 prints if you didn't set one. Under **Review drafts**, select **Find quiet accounts**, edit a
 draft, and approve it. The task appears in HubSpot. **Score an enquiry** writes its contact,
-company, deal and note to HubSpot too. Cost and failures are under **Monitor runs**.
+company, deal and note to HubSpot too, and puts a drafted reply under **Review drafts** when the
+enquiry is promising. Cost and failures are under **Monitor runs**.
 
 An account that already has a reconnect task is left out for 180 days. To repeat this with the
 `seed` accounts, delete their tasks in HubSpot first. The page lists the accounts it left alone and
@@ -93,7 +94,7 @@ want the account to be found again.
 hubspot-lead-demo evaluate --output results.txt
 ```
 
-It makes about 40 calls to Claude, prints what they cost, and doesn't touch HubSpot. When all
+It makes about 50 calls to Claude, prints what they cost, and doesn't touch HubSpot. When all
 enquiries have run, it saves `src/hubspot_lead_demo/eval_cases/claude_run.json`, which adds Claude's
 column to the **Compare results** page. Commit that file to show the results online. Update the
 table in the README with the results, including the bad ones.
@@ -108,6 +109,7 @@ table in the README with the results, including the bad ones.
 - [ ] `reactivate` lists Harbour Foods and Ridgeway College, and leaves accounts with open deals alone
 - [ ] After `--save`, each has one task with the draft; a second run creates none
 - [ ] `check` says ok for HubSpot and Claude
+- [ ] A hot enquiry puts one reply under **Review drafts**, and approving it creates one task
 - [ ] A draft on the web page says "Written by Claude", and approving it creates one task
 
 New deals go to the first stage of the `default` pipeline. To use another one, set
