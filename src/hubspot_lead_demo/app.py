@@ -18,6 +18,7 @@ from .config import Settings
 from .fake_hubspot import FakeHubSpot
 from .hubspot import HubSpotClient, HubSpotError
 from .models import Lead, SyncResult
+from .outbox import Outbox
 from .pipeline import LeadPipeline
 from .qualifier import Qualifier
 from .reactivation import Reactivator, add_samples
@@ -131,7 +132,7 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
     app.include_router(create_router(
         settings, store, hubspot, pipeline,
         lambda: Reactivator(hubspot, claude, settings.model, store=store, budget=budget),
-        alerts=alerts, reset=reset))
+        alerts=alerts, outbox=Outbox(settings), reset=reset))
     return app
 
 

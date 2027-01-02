@@ -13,7 +13,7 @@ contacts page, run `hubspot-lead-demo serve` and sign in as `admin`, and use a l
 | 2 min | **Review drafts**: the reply to that enquiry | "Claude has drafted the answer. I check it, change it if needed, and approve it." |
 | 1 min | Send the same file again | "Forms get submitted twice. Nothing is duplicated." |
 | 3 min | **Review drafts**, then **Find quiet accounts** | "New leads are half of it. This finds past customers nobody has spoken to. Claude looks up their history and a similar project, then drafts a message." |
-| 2 min | Edit a draft, approve it, and open the task in HubSpot | "Claude can't write to HubSpot. Only this button can, and it records who pressed it." |
+| 2 min | Edit a draft, approve it, and open the record in HubSpot | "Claude can't send anything. Only this button can, and it records who pressed it." With made-up accounts, add: "Sending is simulated here." |
 | 1 min | **Monitor runs** | "What it costs, when it failed, and how often people change what it wrote." |
 | 1 min | `decide()` in `qualifier.py` | "The AI gives marks. The business rule is ordinary code that you can test." |
 | 1 min | **Compare results** | "This is how I know whether Claude is worth its cost compared with simple rules." |
@@ -36,7 +36,7 @@ thrown away. `evaluate` compares Claude with plain rules on
 They can't make it do anything else: scoring has no tools, and code decides what is written. They
 could try to steer the drafted reply, which is why a person reads every one.
 
-**Why not send the emails automatically?** The CRM may not
+**Why not send the emails without approval?** The CRM may not
 hold the whole story. A person can check a draft in a minute, and can't take back a bad email.
 
 **What would make the reconnect reasons better?** Outside signals, such as company news or a new

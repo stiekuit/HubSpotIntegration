@@ -24,8 +24,15 @@ class Settings:
     resend_api_key: str = field(default="", repr=False)
     alert_from: str = ""
     alert_emails: str = field(default="", repr=False)
+    email_from: str = ""
+    email_reply_to: str = field(default="", repr=False)
     draft_days: int = 90
     cron_secret: str = field(default="", repr=False)
+
+    @property
+    def sends_email(self) -> bool:
+        """Approved drafts go to the customer only when all three are set."""
+        return bool(self.resend_api_key and self.email_from and self.email_reply_to)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -48,6 +55,8 @@ class Settings:
             resend_api_key=env("RESEND_API_KEY") or env("HubSpotRESEND_API_KEY", ""),
             alert_from=env("ALERT_FROM", ""),
             alert_emails=env("ALERT_EMAILS", ""),
+            email_from=env("EMAIL_FROM", ""),
+            email_reply_to=env("EMAIL_REPLY_TO", ""),
             draft_days=int(env("DRAFT_DAYS") or cls.draft_days),
             cron_secret=env("CRON_SECRET", ""),
         )

@@ -635,7 +635,7 @@ def test_the_whole_visit(web):
     first, second = re.findall(r'action="/drafts/(\w+)"', page)
     page = web.post(f"/drafts/{first}", data={
         "token": t, "action": "approve", "subject": "Hi", "message": "a\r\nb"}).text
-    assert "The task is in HubSpot" in page and "approved" in page
+    assert "no email left this demo" in page and "approved" in page
     page = web.post(f"/drafts/{second}", data={"token": t, "action": "reject"}).text
     assert "No messages are waiting" in page and "No replies are waiting" in page
     page = web.post("/find", data={"token": t}).text

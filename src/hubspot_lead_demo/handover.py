@@ -1,4 +1,7 @@
-"""From an approved draft to a HubSpot task, once.
+"""From an approved draft to an email and a HubSpot task, once.
+
+The email goes first, and the finished task is its record. Where sending is off, the task asks the
+owner to send the email instead.
 
 A draft is a "reply" to a new enquiry, or a message to "reconnect" with a quiet account.
 """
@@ -8,6 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from .hubspot import HubSpotClient, HubSpotError
+from .outbox import NOT_REAL, REPEAT_IS_SAFE, SIMULATED, MailError, Outbox
 from .store import Row, Store
 
 log = logging.getLogger(__name__)
@@ -28,12 +32,12 @@ def recent_task(hubspot: HubSpotClient, company_id: str, since: datetime) -> str
     return None
 
 
-def reply_task(hubspot: HubSpotClient, draft: Row) -> str | None:
-    """The id of the task already made for this enquiry. One person can send several enquiries,
-    so the task is known by the enquiry's own id, which is in its text."""
+def task_about(hubspot: HubSpotClient, draft: Row, reference: str) -> str | None:
+    """The id of the contact's task that holds this enquiry id or draft id in its text. One person
+    can send several enquiries, so the contact alone says too little."""
     for task_id in hubspot.linked_ids("contacts", draft["contact_id"], "tasks"):
         task = hubspot.get("tasks", task_id, ["hs_task_body"])
-        if task and draft["lead_id"] in (task["properties"].get("hs_task_body") or ""):
+        if task and reference in (task["properties"].get("hs_task_body") or ""):
             return task_id
     return None
 
@@ -46,7 +50,7 @@ def create_task(hubspot: HubSpotClient, draft: Row, approved_by: str = "") -> st
         "hs_task_subject": f"{prefix}{draft['company_name']}",
         "hs_task_body": task_body(draft, approved_by),
         "hs_task_type": "EMAIL",
-        "hs_task_status": "NOT_STARTED",
+        "hs_task_status": "COMPLETED" if draft.get("sent_at") else "NOT_STARTED",
     }
     if draft["owner_id"]:
         properties["hubspot_owner_id"] = draft["owner_id"]
@@ -62,8 +66,15 @@ def task_body(draft: Row, approved_by: str = "") -> str:
         return html.escape(text).replace("\n", "<br>")
 
     writer = "Claude" if draft["source"] == "claude" else "a template"
-    status = (f"Draft by {writer}, approved by {e(approved_by)}. Send it yourself." if approved_by
-              else f"Draft by {writer}. Check it, edit it, then send it yourself.")
+    if draft.get("sent_at"):
+        how = ("Simulated, so no email left this demo" if draft["mail_id"] == SIMULATED else
+               "Not sent, because this is a made-up test address" if draft["mail_id"] in NOT_REAL
+               else f"Sent by email on {draft['sent_at'][:16].replace('T', ' ')} UTC")
+        status = f"{how}. Draft by {writer}, approved by {e(approved_by)}."
+    else:
+        status = f"Draft by {writer}" + (
+            f", approved by {e(approved_by)}. Send it yourself." if approved_by
+            else ". Check it, edit it, then send it yourself.")
     study = (f"<p><b>Related case study:</b> {e(', '.join(draft['sources']))}</p>"
              if draft["sources"] else "")
     if draft["kind"] == "reply":
@@ -71,6 +82,8 @@ def task_body(draft: Row, approved_by: str = "") -> str:
                f"<p>Enquiry id: {draft['lead_id']}</p>")
     else:
         why = f"<p><b>Quiet for {draft['quiet_days']} days.</b> {e(draft['reason'])}</p>"
+    if draft.get("id"):
+        why += f"<p>Draft id: {draft['id']}</p>"
     return (
         f"<p><b>{status}</b></p>{why}{study}"
         f"<p><b>To:</b> {e(draft['contact_email'])}<br><b>Subject:</b> {e(draft['subject'])}</p>"
@@ -78,9 +91,9 @@ def task_body(draft: Row, approved_by: str = "") -> str:
     )
 
 
-def out_of_date(hubspot: HubSpotClient, draft: Row) -> str:
+def out_of_date(hubspot: HubSpotClient, draft: Row, *, mailing: bool = False) -> str:
     """Why a draft should no longer go out. A draft can wait for weeks, and the account was looked
-    at only once. Empty when nothing has changed."""
+    at only once. Empty when nothing has changed. mailing: the app itself sends the email."""
     reply = draft["kind"] == "reply"
     contact = hubspot.get("contacts", draft["contact_id"], [
         "email", "hs_email_optout", "hs_email_hard_bounce_reason_enum", "notes_last_contacted"])
@@ -88,9 +101,11 @@ def out_of_date(hubspot: HubSpotClient, draft: Row) -> str:
         return "This contact was removed from HubSpot, or has another email address now."
     if contact["properties"].get("hs_email_hard_bounce_reason_enum"):
         return "Email to this address bounced."
+    # A person may decide to answer someone's own question after all. The app may not.
+    if (mailing or not reply) and contact["properties"].get("hs_email_optout") == "true":
+        return "This contact has unsubscribed."
     since = datetime.fromisoformat(draft["created_at"])
     if reply:
-        # Someone who unsubscribed from mailings may still get an answer to their own question.
         last = parse_date(contact["properties"].get("notes_last_contacted"))
         if last and last > since:
             return "Someone has already contacted this person since the enquiry came in."
@@ -98,8 +113,6 @@ def out_of_date(hubspot: HubSpotClient, draft: Row) -> str:
         if not deal or deal["properties"].get("hs_is_closed") == "true":
             return "The deal for this enquiry has been closed or removed."
         return ""
-    if contact["properties"].get("hs_email_optout") == "true":
-        return "This contact has unsubscribed."
     company = hubspot.get("companies", draft["company_id"], ["notes_last_contacted"])
     last = parse_date(company["properties"].get("notes_last_contacted")) if company else None
     if last and last > since:
@@ -112,7 +125,9 @@ def out_of_date(hubspot: HubSpotClient, draft: Row) -> str:
 
 
 class ApprovalError(Exception):
-    """Why an approval did not go through: handled, empty, changed or hubspot."""
+    """Why an approval did not go through: handled, empty, changed, hubspot, mail, unclear (the
+    email may have gone), too-late (and a repeat is no longer safe) or unrecorded (it has gone,
+    but HubSpot does not know yet)."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -121,32 +136,80 @@ class ApprovalError(Exception):
 
 def approve(
     hubspot: HubSpotClient, store: Store, draft_id: str, *, subject: str, message: str, who: str,
-    recheck: bool = True,
+    recheck: bool = True, outbox: Outbox | None = None,
 ) -> str:
-    """Turn a draft into a HubSpot task, once, even when the button is pressed twice."""
-    draft = store.draft(draft_id)
-    if not draft:
+    """Send a draft and save its task, once, even when the button is pressed twice. Without an
+    outbox that is on, the task asks a person to send it."""
+    if not store.draft(draft_id):
         raise ApprovalError("handled")
     if not subject.strip() or not message.strip():
         raise ApprovalError("empty")
     if not store.claim(draft_id, subject, message, who, datetime.now(UTC) - STALE_CLAIM):
         raise ApprovalError("handled")
+    draft = store.draft(draft_id)
+    if not draft:
+        raise ApprovalError("handled")
+    mailing = bool(outbox and outbox.on) or bool(draft["send_started"])
     try:
-        # An earlier try may have made the task and then lost the answer.
-        made = datetime.fromisoformat(draft["created_at"])
-        task_id = (reply_task(hubspot, draft) if draft["kind"] == "reply"
-                   else recent_task(hubspot, draft["company_id"], made))
-        if not task_id:
-            if why := out_of_date(hubspot, draft) if recheck else "":
-                store.release(draft_id, f"{why} Delete or reject this draft.")
+        if draft["sent_at"]:  # an earlier try sent it, and only the record is missing
+            task_id = task_about(hubspot, draft, draft_id)
+        else:
+            # An earlier try may have made the task and then lost the answer.
+            made = datetime.fromisoformat(draft["created_at"])
+            task_id = (task_about(hubspot, draft, draft["lead_id"]) if draft["kind"] == "reply"
+                       else recent_task(hubspot, draft["company_id"], made))
+            if mailing and task_id:
+                store.release(draft_id, "HubSpot already has a task for this, so someone may be "
+                                        "on it. Delete or reject this draft.")
                 raise ApprovalError("changed")
-            task_id = create_task(hubspot, {**draft, "subject": subject, "message": message}, who)
+            if not task_id:
+                if why := out_of_date(hubspot, draft, mailing=mailing) if recheck else "":
+                    store.release(draft_id, f"{why} Delete or reject this draft.")
+                    raise ApprovalError("changed")
+                if mailing:
+                    draft = send(store, outbox, draft)
+        if not task_id:
+            shown = {**draft, "message": outbox.text(draft)} if outbox and mailing else draft
+            task_id = create_task(hubspot, shown, draft["decided_by"])
     except HubSpotError as error:
         log.error("approval of draft %s failed: %s", draft_id, error)
-        store.release(draft_id, "HubSpot did not accept the task. It is safe to approve again.")
+        if draft["sent_at"]:
+            store.release(draft_id, "This draft is approved and its email is done. Only the record "
+                                    "in HubSpot is missing. Trying again sends no second email.")
+            raise ApprovalError("unrecorded") from error
+        store.release(draft_id, "HubSpot did not answer properly. It is safe to approve again.")
         raise ApprovalError("hubspot") from error
     store.approved(draft_id, task_id)
     return task_id
+
+
+def send(store: Store, outbox: Outbox | None, draft: Row) -> Row:
+    """Email a claimed draft. Returns it with the time and id of the email."""
+    draft_id, before = draft["id"], draft["send_started"]
+    if not outbox or not outbox.on:
+        store.release(draft_id, "Sending is switched off now, and an earlier try may have sent "
+                                "this email.")
+        raise ApprovalError("unclear")
+    if before and datetime.now(UTC) - datetime.fromisoformat(before) > REPEAT_IS_SAFE:
+        store.release(draft_id, "An earlier try may have sent this email, and it is too long ago "
+                                "to repeat it safely. Look in the mail service, then reject this "
+                                "draft.")
+        raise ApprovalError("too-late")
+    if not store.start_sending(draft):
+        raise ApprovalError("handled")
+    try:
+        mail_id = outbox.send(draft)
+    except MailError as error:
+        log.error("email for draft %s failed: %s", draft_id, error)
+        if error.sent_maybe or before:
+            store.release(draft_id, f"{error} The email may have gone. Try again within a day: "
+                                    "that can't send it twice.")
+            raise ApprovalError("unclear") from error
+        store.not_sent(draft_id)
+        store.release(draft_id, f"{error} Nothing was sent.")
+        raise ApprovalError("mail") from error
+    store.sent(draft_id, mail_id)
+    return {**draft, **(store.draft(draft_id) or {})}
 
 
 def parse_date(value: str | None) -> datetime | None:

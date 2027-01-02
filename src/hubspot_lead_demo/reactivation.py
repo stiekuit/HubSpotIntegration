@@ -1,7 +1,7 @@
 """Find past customers and prospects that went quiet, and draft a message to each.
 
-Nothing is sent. A draft becomes a HubSpot task, straight away or after approval on the web page,
-so a person decides what goes out.
+Nothing is sent from here. A draft waits for approval on the web page, or becomes a HubSpot task
+straight away, so a person decides what goes out.
 """
 
 import html
@@ -20,6 +20,7 @@ from .handover import create_task, parse_date, recent_task
 from .hubspot import HubSpotClient, HubSpotError, Json
 from .knowledge import Library
 from .models import Lead
+from .outbox import NOT_REAL
 from .store import Row, Store
 
 log = logging.getLogger(__name__)
@@ -218,6 +219,8 @@ class Reactivator:
             return "had a draft rejected recently"
         if draft["status"] != "approved":
             return "has a draft waiting for approval"
+        if draft["mail_id"] and draft["mail_id"] not in NOT_REAL:
+            return "got an email from here recently"
         # Someone who deletes the task in HubSpot wants the account to be found again.
         if self._hubspot.get("tasks", draft["task_id"], ["hs_task_subject"]):
             return "already has a recent reconnect task"

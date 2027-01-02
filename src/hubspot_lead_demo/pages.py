@@ -6,6 +6,7 @@ from typing import Any
 
 from . import charts
 from .models import SyncResult
+from .outbox import NOT_REAL, Outbox
 from .people import Person
 from .store import LEFT_ALONE_DAYS, Row
 
@@ -136,7 +137,10 @@ def _steps(rows: list[tuple[str, str]]) -> str:
         for who, what in rows) + "</dl>"
 
 
-def start() -> str:
+def start(outbox: Outbox) -> str:
+    last = ("Simulates the email, and saves a record in HubSpot" if outbox.simulated else
+            "Emails an approved draft, and saves a record in HubSpot" if outbox.on else
+            "Saves an approved draft as a HubSpot task")
     return (
         '<div class="two even"><section class="card"><h2>Score a new enquiry</h2>'
         '<p class="soft">A website form arrives. See how promising it is, and what reached '
@@ -145,7 +149,8 @@ def start() -> str:
             ("Code", "Turns the marks into hot, warm or cold"),
             ("Code", "Writes the contact, company, deal and note once"),
             ("AI", "Drafts a reply when the enquiry is promising"),
-            ("Person", "Edits, approves, rejects or deletes the reply")])
+            ("Person", "Edits, approves, rejects or deletes the reply"),
+            ("Code", last)])
         + '<div><a class="button" href="/score">Score an enquiry</a></div></section>'
         '<section class="card"><h2>Win back a quiet customer</h2>'
         '<p class="soft">Past customers go silent. Find the ones worth a message, and check what '
@@ -153,7 +158,7 @@ def start() -> str:
             ("Code", "Finds accounts with no contact for 180 days"),
             ("AI", "Looks up their history and a similar project, then drafts an email"),
             ("Person", "Edits, approves, rejects or deletes the draft"),
-            ("Code", "Saves an approved draft as a HubSpot task")])
+            ("Code", last)])
         + '<div><a class="button" href="/drafts">Review the drafts</a></div></section></div>'
         '<p class="soft">Want the evidence first? See <a href="/results">how Claude compares with '
         'simple rules</a> or <a href="/monitoring">what happened on every run</a>.</p>')
@@ -325,7 +330,17 @@ REASONS = ("Wrong or made-up facts", "Not useful to the customer", "Wrong tone o
            "Wrong person or time", "Something else")
 
 
-def _draft(d: Row, hidden: str, can_act: bool) -> str:
+def on_approval(outbox: Outbox) -> str:
+    if outbox.simulated:
+        return ("Approving sends the email. In this demo the sending is simulated, so nobody gets "
+                "one.")
+    if outbox.on:
+        return "Approving emails the customer at once, and saves a record in HubSpot."
+    return ("Approving saves a task in HubSpot, and you send the email yourself. Sending from here "
+            "is not set up.")
+
+
+def _draft(d: Row, hidden: str, can_act: bool, outbox: Outbox) -> str:
     """One waiting draft, with everything the approver needs to judge it."""
     i, reply = e(d["id"]), d["kind"] == "reply"
     fault = f'<p class="bad">{e(d["problem"])}</p>' if d["problem"] else ""
@@ -333,6 +348,8 @@ def _draft(d: Row, hidden: str, can_act: bool) -> str:
     facts = [("They wrote", d["enquiry"])] if reply else []
     facts += [("Note for you" if reply else "Reason", d["reason"]),
               ("Case study", ", ".join(d["sources"]) or "None used"), ("To", d["contact_email"])]
+    if outbox.on and outbox.ending(d):
+        facts.append(("Added at the end", outbox.ending(d)))
     options = "".join(f"<option>{e(reason)}</option>" for reason in REASONS)
     hint = ("The enquiry stays in HubSpot, whatever you choose here." if reply else
             "Rejecting leaves the account alone for 180 days. Deleting lets it be found again.")
@@ -341,30 +358,38 @@ def _draft(d: Row, hidden: str, can_act: bool) -> str:
                 f'<p class="soft small">{about}. Written by {_writer(d["source"])}.</p></div>'
                 + _facts([*facts, ("Subject", d["subject"])])
                 + f'<p class="words">{e(d["message"])}</p></section>')
+    # Once sending has begun, the text must stay as it was, or a repeat could send a second email.
+    fixed = " readonly" if d["send_started"] else ""
+    button = ("Save the record in HubSpot" if d["sent_at"] else "Try sending again" if fixed else
+              "Approve and send (simulated)" if outbox.simulated else
+              "Approve and send" if outbox.on else "Approve and save task")
+    save = ('<button class="quiet" name="action" value="save">Save changes</button>'
+            if not fixed else "")
     return (
         f'<form class="card" method="post" action="/drafts/{i}">{hidden}'
         f'<div><h2>{e(d["company_name"])}</h2><p class="soft small">{about}. '
         f'Written by {_writer(d["source"])}.</p></div>{fault}{_facts(facts)}'
-        f'<div><label for="s{i}">Subject</label><input id="s{i}" name="subject" required '
+        f'<div><label for="s{i}">Subject</label><input id="s{i}" name="subject" required{fixed} '
         f'maxlength="200" value="{e(d["subject"])}"></div>'
-        f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
+        f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required{fixed} '
         f'maxlength="5000">\n{e(d["message"])}</textarea></div>'
         # The Enter key presses the first button, so that one must be harmless.
-        '<div class="row"><button class="quiet" name="action" value="save">Save changes'
-        '</button><button name="action" value="approve">Approve and save task</button></div>'
+        f'<div class="row">{save}<button name="action" value="approve">{button}</button></div>'
+        + ("</form>" if d["sent_at"] else
         '<div><details><summary>Reject draft</summary>'
         f'<select name="reason" aria-label="Why reject it?"><option value="">Why? (optional)'
         f'</option>{options}</select>'
         '<button class="danger" name="action" value="reject" formnovalidate>Yes, reject it'
-        "</button></details><details><summary>Delete draft</summary>"
+        "</button></details>" + ("" if fixed else "<details><summary>Delete draft</summary>"
         '<button class="danger" name="action" value="delete" formnovalidate>Yes, delete it'
-        "</button></details></div>"
-        f'<p class="soft small">{hint} Changes that are not saved are lost when you use a button '
-        "on another draft.</p></form>")
+        "</button></details>") + "</div>"
+        f'<p class="soft small">{on_approval(outbox)} {hint} Changes that are not saved are lost '
+        "when you use a button on another draft.</p></form>"))
 
 
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
-           *, can_act: bool, draft_days: int, can_reset: bool, left_alone: list[Row] | None) -> str:
+           *, can_act: bool, draft_days: int, can_reset: bool, left_alone: list[Row] | None,
+           outbox: Outbox) -> str:
     """left_alone is only given straight after a search."""
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     parts = []
@@ -372,8 +397,8 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         parts.append(f'<p class="note" role="status">{e(message)}</p>')
     if problem:
         parts.append(f'<p class="warn" role="alert">{e(problem)}</p>')
-    replies = [_draft(d, hidden, can_act) for d in waiting if d["kind"] == "reply"]
-    quiet = [_draft(d, hidden, can_act) for d in waiting if d["kind"] != "reply"]
+    replies = [_draft(d, hidden, can_act, outbox) for d in waiting if d["kind"] == "reply"]
+    quiet = [_draft(d, hidden, can_act, outbox) for d in waiting if d["kind"] != "reply"]
     if not can_act:
         parts.append(LOOK_ONLY)
     parts.append("<h2>Replies to new enquiries</h2>")
@@ -390,6 +415,8 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
     if left_alone:
         again = ("To see them drafted again, select Start the demo again at the end of this page."
                  if can_reset else
+                 "An account that was emailed or rejected comes back after 180 days."
+                 if outbox.on and not outbox.simulated else
                  "An approved account can be found again once its reconnect task is deleted in "
                  "HubSpot. A rejected one comes back after 180 days.")
         items = "".join(f"<li><b>{e(s['name'])}</b> {e(s['why'])}.</li>" for s in left_alone)
@@ -400,9 +427,9 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
     if done:
         rows = [[d["company_name"], "reply" if d["kind"] == "reply" else "reconnect",
                  d["status"] + (f": {d['reject_reason'].lower()}" if d["reject_reason"] else ""),
-                 d["decided_by"], d["task_id"] or "none",
+                 d["decided_by"], _email(d), d["task_id"] or "none",
                  _when(d["updated_at"])] for d in done]
-        heads = ["Company", "Draft", "Result", "By", "HubSpot task", "When (UTC)"]
+        heads = ["Company", "Draft", "Result", "By", "Email", "HubSpot task", "When (UTC)"]
         parts.append("<h2>Recently decided</h2>" + table(heads, rows))
     parts.append(f'<p class="soft small">Drafts are deleted {draft_days} days after their last '
                  "change. After a decision about a quiet account, its HubSpot number and the "
@@ -412,6 +439,10 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         parts.append(f'<form method="post" action="/reset">{hidden}'
                      '<button class="quiet">Start the demo again</button></form>')
     return "".join(parts)
+
+
+def _email(d: Row) -> str:
+    return "not sent" if not d["mail_id"] else d["mail_id"] if d["mail_id"] in NOT_REAL else "sent"
 
 
 def _when(at: str) -> str:

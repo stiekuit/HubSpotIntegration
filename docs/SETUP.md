@@ -167,6 +167,7 @@ visitors see made-up accounts, and no HubSpot key is needed.
 | `RESEND_API_KEY` | for alerts by email: a Resend key with sending access only |
 | `ALERT_FROM` | the sender, for example `CRM demo <alerts@mail.example.com>`, on a domain verified in Resend |
 | `ALERT_EMAILS` | who gets the alerts at first; admins change it under **Settings** |
+| `EMAIL_FROM`, `EMAIL_REPLY_TO` | only with a real HubSpot account, see below: who approved drafts come from, and who gets the answers |
 | `CRON_SECRET` | optional: 16 letters and numbers or more, which Vercel then sends with the daily job |
 
 4. Deploy, open `/healthz`, then sign in on the main page.
@@ -174,6 +175,16 @@ visitors see made-up accounts, and no HubSpot key is needed.
 To use the real HubSpot account, replace `SIMULATED` with `HUBSPOT_ACCESS_TOKEN`. The tables are
 created on the first start. If a setting is missing, the log names it. Set a spending limit in the
 Claude Console too, as a second stop.
+
+### Emailing approved drafts
+
+With a real HubSpot account, approving a draft can email the customer. Set all three, in `.env` or in
+Vercel: `RESEND_API_KEY`, `EMAIL_FROM` (a name and an address on a domain verified in Resend) and
+`EMAIL_REPLY_TO` (a mailbox that a person reads). The button then says **Approve and send**.
+
+`hubspot-lead-demo check` says whether it is on. Try it first with an enquiry from your own address.
+Leave the two `EMAIL_` settings empty to get a HubSpot task instead. While HubSpot is simulated, no
+email is ever sent to a customer.
 
 To deploy without connecting Vercel to GitHub, use these four files. Put the full id of the commit
 you want in place of `COMMIT`, and change it to release a new version.

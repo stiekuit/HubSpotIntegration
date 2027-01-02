@@ -169,6 +169,13 @@ def check(settings: Settings, use_ai: bool) -> bool:
         report("Claude", usage.error, "Credit: https://platform.claude.com/spending/billing")
     else:
         report("Claude", "ANTHROPIC_API_KEY is not set", "Rules and templates are used instead.")
+    mail = {"EMAIL_FROM": settings.email_from, "EMAIL_REPLY_TO": settings.email_reply_to}
+    if any(mail.values()) and not settings.sends_email:
+        mail["RESEND_API_KEY"] = settings.resend_api_key
+        missing = ", ".join(name for name, value in mail.items() if not value)
+        report("Emailing customers", f"{missing} is not set", "Approved drafts become tasks.")
+    elif settings.sends_email:
+        report("Emailing customers is on: approving a draft sends it", "")
     try:
         Store(settings.database_url).check()
         report("Database", "")
