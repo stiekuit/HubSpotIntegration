@@ -77,8 +77,8 @@ hubspot-lead-demo serve                  # real HubSpot
 hubspot-lead-demo serve --simulated      # made-up accounts
 ```
 
-Open http://127.0.0.1:8000 and sign in with your name and `ADMIN_PASSWORD`, or with the password it
-prints if you didn't set one. Under **Review drafts**, select **Find quiet accounts**, edit a
+Open http://127.0.0.1:8000 and sign in as `admin` with `ADMIN_PASSWORD`, or with the password it
+prints if you didn't set one. Add other people under **Settings**, each with a role. Under **Review drafts**, select **Find quiet accounts**, edit a
 draft, and approve it. The task appears in HubSpot. **Score an enquiry** writes its contact,
 company, deal and note to HubSpot too, and puts a drafted reply under **Review drafts** when the
 enquiry is promising. Cost and failures are under **Monitor runs**.
@@ -164,6 +164,10 @@ visitors see made-up accounts, and no HubSpot key is needed.
 | `ANTHROPIC_API_KEY` | your Claude key; leave it out to use templates |
 | `SITE_TITLE` | the name at the top of the pages, for example with your own name |
 | `DAILY_AI_BUDGET_USD` | what Claude may cost per day, for example `1` |
+| `RESEND_API_KEY` | for alerts by email: a Resend key with sending access only |
+| `ALERT_FROM` | the sender, for example `CRM demo <alerts@mail.example.com>`, on a domain verified in Resend |
+| `ALERT_EMAILS` | who gets the alerts at first; admins change it under **Settings** |
+| `CRON_SECRET` | optional: 16 letters and numbers or more, which Vercel then sends with the daily job |
 
 4. Deploy, open `/healthz`, then sign in on the main page.
 
@@ -191,11 +195,20 @@ fastapi>=0.115
 hubspot-ai-lead-demo @ https://github.com/stiekuit/HubSpotIntegration/archive/COMMIT.zip
 ```
 
-`.python-version` holds `3.13`, and `vercel.json` gives each request up to five minutes:
+`.python-version` holds `3.13`, and `vercel.json` gives each request up to five minutes and
+runs the daily job:
 
 ```json
-{ "functions": { "app.py": { "maxDuration": 300 } } }
+{
+  "functions": { "app.py": { "maxDuration": 300 } },
+  "crons": [{ "path": "/tasks/daily", "schedule": "0 5 * * *" }]
+}
 ```
+
+The daily job deletes old drafts, checks for drafts that waited too long, and sends the summary of
+the day before. Times are UTC, and Vercel's free plan may start it at any minute of that hour. On
+another host, have a scheduler open `/tasks/daily` once a day. It does its work once per day, however
+often it is called. Opening **Review drafts** also deletes old drafts.
 
 A changed setting takes effect with the next deployment.
 

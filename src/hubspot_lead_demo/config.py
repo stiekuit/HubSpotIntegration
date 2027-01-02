@@ -20,10 +20,17 @@ class Settings:
     pipeline: str = "default"
     deal_stage: str = ""  # empty: the first stage of the pipeline
     model: str = "claude-opus-5-6"
+    site_url: str = ""
+    resend_api_key: str = field(default="", repr=False)
+    alert_from: str = ""
+    alert_emails: str = field(default="", repr=False)
+    draft_days: int = 90
+    cron_secret: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ.get
+        host = env("VERCEL_PROJECT_PRODUCTION_URL", "")  # set by Vercel, without https://
         return cls(
             hubspot_token=env("HUBSPOT_ACCESS_TOKEN", ""),
             hubspot_client_secret=env("HUBSPOT_CLIENT_SECRET", ""),
@@ -37,6 +44,12 @@ class Settings:
             pipeline=env("HUBSPOT_PIPELINE") or cls.pipeline,
             deal_stage=env("HUBSPOT_DEAL_STAGE", ""),
             model=env("CLAUDE_MODEL") or cls.model,
+            site_url=env("SITE_URL") or (f"https://{host}" if host else ""),
+            resend_api_key=env("RESEND_API_KEY") or env("HubSpotRESEND_API_KEY", ""),
+            alert_from=env("ALERT_FROM", ""),
+            alert_emails=env("ALERT_EMAILS", ""),
+            draft_days=int(env("DRAFT_DAYS") or cls.draft_days),
+            cron_secret=env("CRON_SECRET", ""),
         )
 
 

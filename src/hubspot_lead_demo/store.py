@@ -2,10 +2,12 @@
 
 SQLite on a PC, PostgreSQL when hosted. The SQL is written to work on both.
 No enquiry text, names or emails go into the run log. Drafts hold what the approver must see.
-A score holds the summary that is also in the HubSpot note, for SCORE_DAYS.
+A score holds the summary that is also in the HubSpot note, for SCORE_DAYS. Old drafts are deleted
+by clear_old. People's passwords are hashed before they get here.
 """
 
 import json
+import secrets
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -18,6 +20,8 @@ from .models import SyncResult
 
 Row = dict[str, Any]
 SCORE_DAYS = 30
+ALERT_DAYS = 90
+LEFT_ALONE_DAYS = 180  # how long a decision keeps an account out of the search
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS runs (
@@ -39,10 +43,20 @@ SCHEMA = [
         sources TEXT NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL,
         original TEXT NOT NULL, decided_by TEXT NOT NULL DEFAULT '',
         task_id TEXT NOT NULL DEFAULT '', problem TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_in TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL, password TEXT NOT NULL, version TEXT NOT NULL,
+        created_at TEXT NOT NULL)""",
+    "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # When each kind of alert was last sent, and the list of sent alerts
+    "CREATE TABLE IF NOT EXISTS alert_times (name TEXT PRIMARY KEY, at TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS alerts (
+        id TEXT PRIMARY KEY, at TEXT NOT NULL, title TEXT NOT NULL,
+        recipients INTEGER NOT NULL, problem TEXT NOT NULL)""",
 ]
 # Added after the first version. A database made before then gets them when the app starts.
 ADDED = {"kind": "'reconnect'", "lead_id": "''", "deal_id": "''", "enquiry": "''",
-         "reject_reason": "''"}
+         "reject_reason": "''", "cleared": "''"}
 INDEXES = [
     "DROP INDEX IF EXISTS one_open_draft",
     # Two people pressing the button at once must not queue the same company twice.
@@ -195,7 +209,7 @@ class Store:
                 ORDER BY CASE WHEN kind = 'reply' THEN 0 ELSE 1 END, created_at LIMIT ?""", limit)
         else:
             rows = self._all("""SELECT * FROM drafts WHERE status IN ('approved', 'rejected')
-                ORDER BY updated_at DESC LIMIT ?""", limit)
+                AND cleared = '' ORDER BY updated_at DESC LIMIT ?""", limit)
         return [self._open(row) for row in rows]
 
     def last_draft(self, company_id: str, since: datetime) -> Row | None:
@@ -265,11 +279,36 @@ class Store:
         with self._connect() as run:
             run("DELETE FROM drafts")
 
+    def clear_old(self, days: int) -> int:
+        """Delete drafts that nobody changed for this many days. Returns how many.
+
+        A decision about a quiet account must go on keeping it out of the search, so a bare row
+        stays for that long: HubSpot's numbers and the decision, without names or text."""
+        now = datetime.now(UTC)
+        old = stamp(now - timedelta(days=days))
+        with self._connect() as run:
+            gone = run("""DELETE FROM drafts WHERE updated_at < ? AND cleared = ''
+                AND (kind = 'reply' OR status IN ('pending', 'approving'))""", old).rowcount
+            gone += run("""UPDATE drafts SET cleared = 'yes', company_name = '', contact_id = '',
+                contact_email = '', owner_id = '', reason = '', sources = '[]', subject = '',
+                message = '', original = '[]', decided_by = '', problem = '', enquiry = '',
+                reject_reason = '' WHERE updated_at < ? AND cleared = ''""", old).rowcount
+            run("DELETE FROM drafts WHERE cleared = 'yes' AND updated_at < ?",
+                stamp(now - timedelta(days=LEFT_ALONE_DAYS)))
+        return int(gone)
+
+    def waiting(self) -> tuple[int, str]:
+        """How many drafts wait for a person, and when the oldest was made."""
+        (row,) = self._all("""SELECT COUNT(*) AS n, COALESCE(MIN(created_at), '') AS oldest
+            FROM drafts WHERE status IN ('pending', 'approving')""")
+        return row["n"], row["oldest"]
+
     def decisions(self, since: datetime) -> dict[str, dict[str, int]]:
         """How people judged the drafts, per writer: the quality signal from real use."""
         counts: dict[str, dict[str, int]] = {}
         for row in self._all("""SELECT source, status, subject, message, original FROM drafts
-                WHERE status IN ('approved', 'rejected') AND updated_at >= ?""", stamp(since)):
+                WHERE status IN ('approved', 'rejected') AND cleared = ''
+                AND updated_at >= ?""", stamp(since)):
             same = [row["subject"], row["message"]] == json.loads(row["original"])
             outcome = "rejected" if row["status"] == "rejected" else "as is" if same else "edited"
             per = counts.setdefault(row["source"], {"as is": 0, "edited": 0, "rejected": 0})
@@ -284,3 +323,93 @@ class Store:
     @staticmethod
     def _open(row: Row) -> Row:
         return {**row, "sources": json.loads(row["sources"])}
+
+    # People
+
+    def users(self) -> list[Row]:
+        return self._all("SELECT id, name, role, created_at FROM users ORDER BY sign_in")
+
+    def user(self, user_id: str) -> Row | None:
+        rows = self._all("SELECT * FROM users WHERE id = ?", user_id)
+        return rows[0] if rows else None
+
+    def user_named(self, sign_in: str) -> Row | None:
+        rows = self._all("SELECT * FROM users WHERE sign_in = ?", sign_in)
+        return rows[0] if rows else None
+
+    def add_user(self, name: str, role: str, password: str) -> bool:
+        """False when the name is taken. The password comes in hashed."""
+        with self._connect() as run:
+            done = run("""INSERT INTO users (id, name, sign_in, role, password, version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""", uuid.uuid4().hex, name,
+                name.casefold(), role, password, uuid.uuid4().hex, stamp())
+            return bool(done.rowcount == 1)
+
+    def set_role(self, user_id: str, role: str) -> bool:
+        with self._connect() as run:
+            return bool(run("UPDATE users SET role = ? WHERE id = ?", role, user_id).rowcount)
+
+    def set_password(self, user_id: str, password: str) -> bool:
+        with self._connect() as run:
+            return bool(run("UPDATE users SET password = ?, version = ? WHERE id = ?",
+                            password, uuid.uuid4().hex, user_id).rowcount)
+
+    def remove_user(self, user_id: str) -> bool:
+        with self._connect() as run:
+            return bool(run("DELETE FROM users WHERE id = ?", user_id).rowcount)
+
+    # Settings
+
+    def setting(self, name: str) -> str:
+        rows = self._all("SELECT value FROM settings WHERE name = ?", name)
+        return str(rows[0]["value"]) if rows else ""
+
+    def save_setting(self, name: str, value: str) -> None:
+        with self._connect() as run:
+            run("""INSERT INTO settings (name, value) VALUES (?, ?)
+                ON CONFLICT (name) DO UPDATE SET value = excluded.value""", name, value)
+
+    def session_key(self) -> str:
+        """Made once and shared by all copies of the service."""
+        with self._connect() as run:
+            run("INSERT INTO settings (name, value) VALUES ('session key', ?) "
+                "ON CONFLICT DO NOTHING", secrets.token_hex(32))
+        return self.setting("session key")
+
+    # Alerts
+
+    def claim_alert(self, name: str, before: str) -> bool:
+        """True for one caller only, and only when the last time was before this moment."""
+        with self._connect() as run:
+            done = run("""INSERT INTO alert_times (name, at) VALUES (?, ?)
+                ON CONFLICT (name) DO UPDATE SET at = excluded.at WHERE alert_times.at < ?""",
+                name, stamp(), before)
+            return bool(done.rowcount == 1)
+
+    def free_alert(self, name: str) -> None:
+        with self._connect() as run:
+            run("DELETE FROM alert_times WHERE name = ?", name)
+
+    def log_alert(self, title: str, recipients: int, problem: str) -> None:
+        old = stamp(datetime.now(UTC) - timedelta(days=ALERT_DAYS))
+        with self._connect() as run:
+            run("DELETE FROM alerts WHERE at < ?", old)
+            run("DELETE FROM alert_times WHERE at < ?", old)
+            run("INSERT INTO alerts (id, at, title, recipients, problem) VALUES (?, ?, ?, ?, ?)",
+                uuid.uuid4().hex, stamp(), title, recipients, problem)
+
+    def latest_alerts(self, limit: int = 10) -> list[Row]:
+        return self._all("SELECT * FROM alerts ORDER BY at DESC LIMIT ?", limit)
+
+    def day(self, start: datetime, end: datetime) -> Row:
+        (row,) = self._all("""SELECT COUNT(*) AS runs, COALESCE(SUM(cost_usd), 0) AS cost_usd,
+            COALESCE(SUM(CASE WHEN source = 'claude' THEN 1 ELSE 0 END), 0) AS by_claude,
+            COALESCE(SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END), 0) AS failed
+            FROM runs WHERE at >= ? AND at < ?""", stamp(start), stamp(end))
+        return row
+
+    def decided(self, start: datetime, end: datetime) -> dict[str, int]:
+        rows = self._all("""SELECT status, COUNT(*) AS n FROM drafts
+            WHERE updated_at >= ? AND updated_at < ? GROUP BY status""", stamp(start), stamp(end))
+        found = {row["status"]: row["n"] for row in rows}
+        return {status: found.get(status, 0) for status in ("approved", "rejected")}

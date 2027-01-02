@@ -1,7 +1,7 @@
 # Demo script (about 17 minutes)
 
 **Before you start:** finish the live checklist in [SETUP.md](SETUP.md), open HubSpot on the
-contacts page, run `hubspot-lead-demo serve` and sign in, and use a lead that you haven't sent before. If the internet fails, run
+contacts page, run `hubspot-lead-demo serve` and sign in as `admin`, and use a lead that you haven't sent before. If the internet fails, run
 `hubspot-lead-demo --no-ai demo` and
 `hubspot-lead-demo --no-ai serve --simulated`, and say that HubSpot is simulated.
 

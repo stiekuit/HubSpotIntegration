@@ -2,5 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "app.py": { "maxDuration": 300, "excludeFiles": "{tests/**,docs/**,examples/**}" }
-  }
+  },
+  "crons": [{ "path": "/tasks/daily", "schedule": "0 5 * * *" }]
 }

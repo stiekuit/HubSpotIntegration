@@ -12,6 +12,7 @@ import anthropic
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 from . import webhooks
+from .alerts import Alerts
 from .budget import Budget
 from .config import Settings
 from .fake_hubspot import FakeHubSpot
@@ -28,7 +29,8 @@ log = logging.getLogger(__name__)
 
 
 def create_app(
-    settings: Settings, pipeline: LeadPipeline, store: Store | None = None
+    settings: Settings, pipeline: LeadPipeline, store: Store | None = None,
+    alerts: Alerts | None = None,
 ) -> FastAPI:
     app = FastAPI(title="HubSpot AI lead demo", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -48,14 +50,27 @@ def create_app(
         if not expected or not hmac.compare_digest(x_api_key.encode(), expected.encode()):
             raise HTTPException(401, "missing or wrong X-Api-Key")
         try:
-            return pipeline.process(lead)
+            result = pipeline.process(lead)
         except HubSpotError as error:
             log.error("lead %s failed: %s", lead.lead_id, error)
             if error.status == 400:
                 raise HTTPException(422, "HubSpot refused these details; sending them again "
                                          "will not help") from error
+            if alerts:
+                alerts.hubspot_failed(error.status)
             # The caller can safely send the same lead again.
             raise HTTPException(502, "HubSpot did not accept the lead; send it again") from error
+        if alerts and result.reply_drafted and not result.already_processed:
+            alerts.draft_ready()
+        return result
+
+    @app.get("/tasks/daily")
+    def daily(authorization: Annotated[str, Header()] = "") -> dict[str, bool]:
+        """Called by a scheduler. It works once per day, so a stranger's call changes nothing."""
+        secret = settings.cron_secret
+        if secret and not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+            raise HTTPException(401, "missing or wrong secret")
+        return {"ran": bool(alerts and alerts.daily())}
 
     @app.post("/webhooks/hubspot", status_code=204)
     async def hubspot_webhook(request: Request) -> Response:
@@ -108,14 +123,15 @@ def build_service(settings: Settings, *, use_ai: bool) -> FastAPI:
     else:
         hubspot = HubSpotClient(settings.hubspot_token)
     claude = claude_client(use_ai)
-    budget = Budget(store, settings.daily_budget_usd)
+    alerts = Alerts(settings, store)
+    budget = Budget(store, settings.daily_budget_usd, alerts)
     pipeline = build_pipeline(settings, hubspot, use_ai=use_ai, budget=budget, sleep=sleep,
                               store=store)
-    app = create_app(settings, pipeline, store)
+    app = create_app(settings, pipeline, store, alerts)
     app.include_router(create_router(
         settings, store, hubspot, pipeline,
         lambda: Reactivator(hubspot, claude, settings.model, store=store, budget=budget),
-        reset=reset))
+        alerts=alerts, reset=reset))
     return app
 
 

@@ -8,7 +8,7 @@ It also works on the customers you already have: it finds accounts that went qui
 reason to get in touch, and drafts a message.
 
 A person approves each draft on a web page, and only then it becomes a HubSpot task. The app never
-sends an email.
+emails a customer.
 
 ## Try it in two minutes, with no accounts
 
@@ -38,8 +38,8 @@ pytest
 ```
 
 To see the web pages with made-up accounts, run
-`hubspot-lead-demo --no-ai serve --simulated`, open the address it prints, and sign in with any
-name and the password it prints.
+`hubspot-lead-demo --no-ai serve --simulated`, open the address it prints, and sign in as `admin`
+with the password it prints.
 
 With `ANTHROPIC_API_KEY` set, `hubspot-lead-demo demo` uses Claude for the scoring. `reactivate` uses it for the
 drafts.
@@ -168,8 +168,16 @@ Costs are estimates: tokens used times list price.
 
 - **Control:** on the web page, a draft reaches HubSpot only after a signed-in person approves it.
   A scored enquiry is written at once, as it would be from a website form. The
-  name typed at sign-in is saved with the decision. Two people approving the same draft create one
+  name of the person who signed in is saved with the decision. Two people approving the same draft create one
   task.
+- **People:** each person has their own sign-in. Viewers look, reviewers also score enquiries and
+  decide on drafts, and admins also manage people and settings. The server checks the role on every
+  request, so a new role or a removal counts at once. `admin` with `ADMIN_PASSWORD` always works, so
+  nobody can lock everyone out.
+- **Alerts:** under **Settings** an admin picks who gets an email, and for what: Claude failed,
+  HubSpot did not answer, spending near the daily limit, a new draft, a draft that waited too long,
+  and a daily summary. The same alert repeats only after a set number of hours. Alerts never hold a
+  customer's name, address or words.
 - **Cost:** every AI run is logged with tokens, cost, time and errors. At `DAILY_AI_BUDGET_USD`
   (2 by default), rules and templates take over until the next day, UTC.
 - **Failure:** if HubSpot fails during an approval, the draft goes back to waiting. Trying again
@@ -178,7 +186,10 @@ Costs are estimates: tokens used times list price.
   rejected some.
   `/healthz` answers 503 when the database is down.
 - **Privacy:** the run log holds IDs and numbers only. The drafts table does hold the contact's
-  email address and the message.
+  email address and the message, until the draft is deleted.
+- **Old drafts:** a draft is deleted 90 days after its last change. An admin can choose 30 to 365
+  days. For a quiet account somebody decided on, HubSpot's numbers and the decision stay for 180
+  days, or the account would be contacted again too soon.
 
 ## Design decisions
 
@@ -214,8 +225,11 @@ Costs are estimates: tokens used times list price.
   the Docker image has only been built and started in the automatic checks.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
   the same moment can add to that.
-- All users share one password, and wrong attempts are slowed down but not blocked. For production, use the
-  company's single sign-on.
+- Wrong passwords are slowed down but not blocked, and there is no second step at sign-in. For
+  production, use the company's single sign-on.
+- Alerts come from the app itself, so it can't report that it is down. Point an outside monitor at
+  `/healthz` for that. Sending has only been tested against a simulated mail service.
+- Only the web pages and `/leads` raise alerts. The commands don't.
 - If HubSpot takes longer than the 8-second wait to create its own company for a new contact, the
   demo creates one too, which leaves a duplicate.
 - HubSpot doesn't enforce unique company domains, and search can lag. Two new leads from the same
@@ -225,5 +239,4 @@ Costs are estimates: tokens used times list price.
   then adds a note and a reply draft.
 - Replies by Claude have not been measured yet. `evaluate` writes four of them to read.
 - Webhooks are checked and logged. Nothing acts on them yet.
-- `/leads` answers after all HubSpot calls finish. For production, put a queue in front, and
-  add a data retention policy.
+- `/leads` answers after all HubSpot calls finish. For production, put a queue in front.
