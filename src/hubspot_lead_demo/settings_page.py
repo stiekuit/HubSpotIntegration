@@ -2,7 +2,7 @@
 
 from .alerts import KINDS, Choices
 from .pages import SHOW_TYPED, _when, e, table
-from .people import MAX_PASSWORD, MIN_PASSWORD, ROLES
+from .people import MAX_PASSWORD, MIN_PASSWORD, ROLES, Person
 from .store import Row
 
 
@@ -103,8 +103,11 @@ def settings(users: list[Row], choices: Choices, sent: list[Row], token: str, me
         "and they can't be brought back.</p><div><button>Save</button></div></form>")
 
 
-def account(can_change: bool, token: str, message: str, problem: str) -> str:
-    if not can_change:
+def account(who: Person, token: str, message: str, problem: str) -> str:
+    if who.guest:
+        return ('<p class="card">Many people share this sign-in, so its password can\'t be changed '
+                "here.</p>")
+    if who.fixed:
         return ('<p class="card">This password is set on the server, as <code>ADMIN_PASSWORD'
                 "</code>. Changing it there ends every admin session.</p>")
     return (

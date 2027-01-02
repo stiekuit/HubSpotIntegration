@@ -20,11 +20,22 @@ from . import pages, settings_page
 from .alerts import KINDS, Alerts, Choices, addresses
 from .config import Settings
 from .evaluate import claude_run, load, score_leads
+from .guest import Guest
 from .handover import ApprovalError, approve
 from .hubspot import HubSpotClient, HubSpotError
-from .models import Lead, SyncResult
+from .models import Lead, Qualification, SyncResult
 from .outbox import SIMULATED, TEST_ADDRESS, Outbox
-from .people import MAX_PASSWORD, MIN_PASSWORD, OWNER, ROLES, People, Person, hash_password, tidy
+from .people import (
+    GUEST,
+    MAX_PASSWORD,
+    MIN_PASSWORD,
+    OWNER,
+    ROLES,
+    People,
+    Person,
+    hash_password,
+    tidy,
+)
 from .pipeline import LeadPipeline
 from .reactivation import Reactivator
 from .store import Store
@@ -51,14 +62,15 @@ def create_router(
     settings: Settings, store: Store, hubspot: HubSpotClient,
     pipeline: LeadPipeline, reactivator: Callable[[], Reactivator], *,
     alerts: Alerts | None = None, outbox: Outbox | None = None,
-    reset: Callable[[], None] | None = None,
+    reset: Callable[[], None] | None = None, guest: Guest | None = None,
 ) -> APIRouter:
     """reset is only given when HubSpot is simulated. It puts the made-up accounts back."""
     router = APIRouter()
     simulated = reset is not None
     searching = threading.Lock()
 
-    people = People(store, settings.admin_password)
+    people = People(store, settings.admin_password,
+                    settings.guest_password if guest else "")
     alerts = alerts or Alerts(settings, store)
     # A simulated HubSpot can never lead to a real email, whatever the settings say.
     outbox = Outbox(settings, simulated=True) if simulated else outbox or Outbox(settings)
@@ -162,7 +174,13 @@ def create_router(
                     "gets an email before a person approves it.", pages.start(outbox))
 
     def score_page(who: Person, fields: dict[str, str], result: SyncResult | None = None,
-                   problem: str = "") -> HTMLResponse:
+                   problem: str = "", marks: Qualification | None = None) -> HTMLResponse:
+        if who.guest and guest:
+            return show(who, "/score", "Score an enquiry",
+                        "Pick an example or write your own with made-up details. Claude reads the "
+                        "message, the job title and the company part of the email address.",
+                        pages.guest_score(fields, form_token(who), marks, problem,
+                                          guest.per_minute))
         return show(who, "/score", "Score an enquiry",
                     "Pick an example or write your own. Claude does not get the email address, "
                     "only the company part of it.",
@@ -175,13 +193,19 @@ def create_router(
         return score_page(who, dict(zip(pages.FIELDS, chosen[1:], strict=True)))
 
     @router.post("/score")
-    def score(who: Reviewer, fields: Form) -> HTMLResponse:
+    def score(who: User, fields: Form) -> HTMLResponse:
+        if not (who.may("reviewer") or (who.guest and guest and guest.per_minute)):
+            raise HTTPException(403, "your role can look, but not change anything")
         try:
             lead = Lead(email=fields.get("email", ""), first_name=fields.get("first_name", ""),
                         job_title=fields.get("job_title", ""),
                         message=fields.get("message", "").replace("\r\n", "\n"))
         except ValidationError:
             return score_page(who, fields, problem="Check the email address, and write a message.")
+        if who.guest and guest:
+            if not guest.may_score():
+                return score_page(who, fields, problem=NOTICES["busy"])
+            return score_page(who, fields, marks=guest.qualifier.qualify(lead))
         try:
             result = pipeline.process(lead)
         except HubSpotError as error:
@@ -205,6 +229,11 @@ def create_router(
     @router.get("/drafts")
     def drafts(who: User, done: str = "", problem: str = "") -> HTMLResponse:
         days = alerts.choices().draft_days
+        if who.guest:
+            return show(who, "/drafts", "Review the drafts",
+                        "Examples of a reply to a new enquiry, and of messages to accounts that "
+                        "went quiet. A reviewer can edit, approve, reject or delete a draft.",
+                        pages.guest_drafts(Guest.drafts(), outbox))
         store.clear_old(days)  # also here, for a service without the daily job
         body = pages.drafts(store.drafts(waiting=True), store.drafts(waiting=False, limit=10),
                             form_token(who), NOTICES.get(done, ""), NOTICES.get(problem, ""),
@@ -314,7 +343,7 @@ def create_router(
             return back("/settings", problem="person")
         if not good_password(fields):
             return back("/settings", problem="password")
-        if name.casefold() == OWNER or not store.add_user(name, role,
+        if name.casefold() in (OWNER, GUEST) or not store.add_user(name, role,
                                                           hash_password(fields["password"])):
             return back("/settings", problem="taken")
         return back("/settings", done="added")
@@ -368,12 +397,12 @@ def create_router(
     @router.get("/account")
     def account(who: User, done: str = "", problem: str = "") -> HTMLResponse:
         return show(who, "/account", "Your sign-in", f"{who.name}, {who.role}. {ROLES[who.role]}.",
-                    settings_page.account(bool(who.id), form_token(who), NOTICES.get(done, ""),
+                    settings_page.account(who, form_token(who), NOTICES.get(done, ""),
                                           NOTICES.get(problem, "")))
 
     @router.post("/account")
     def change_password(who: User, fields: Form) -> RedirectResponse:
-        if not who.id:
+        if who.fixed:
             raise HTTPException(400, "this password is set on the server")
         if not people.sign_in(who.name, fields.get("current", "")):
             time.sleep(WRONG_PASSWORD_WAIT)
@@ -421,6 +450,8 @@ NOTICES = {
                "email address is real, or ends in .example.com for a test.",
     "handled": "Someone already handled this draft, or is doing it now.",
     "changed": "Not approved, because something changed in HubSpot. The draft below says what.",
+    "busy": "Guests share a small number of scores per minute, and they are used up. Wait a minute "
+            "and try again.",
     "empty": "The subject and message can't be empty.",
     "added": "Added. Give them their name and password yourself. They can change the password "
              "after signing in.",

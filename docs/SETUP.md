@@ -162,6 +162,7 @@ visitors see made-up accounts, and no HubSpot key is needed.
 | `ADMIN_PASSWORD` | 12 characters or more, used nowhere else |
 | `SIMULATED` | `1` |
 | `ANTHROPIC_API_KEY` | your Claude key; leave it out to use templates |
+| `GUEST_PASSWORD` | optional: lets anyone sign in as `guest` with this password, see below |
 | `SITE_TITLE` | the name at the top of the pages, for example with your own name |
 | `DAILY_AI_BUDGET_USD` | what Claude may cost per day, for example `1` |
 | `RESEND_API_KEY` | for alerts by email: a Resend key with sending access only |
@@ -175,6 +176,17 @@ visitors see made-up accounts, and no HubSpot key is needed.
 To use the real HubSpot account, replace `SIMULATED` with `HUBSPOT_ACCESS_TOKEN`. The tables are
 created on the first start. If a setting is missing, the log names it. Set a spending limit in the
 Claude Console too, as a second stop.
+
+### A sign-in for the public
+
+Set `GUEST_PASSWORD` to a password you are happy to publish. A guest can open every page except
+Settings and can score enquiries: two per minute, counted over all guests together. Change that with
+`GUEST_SCORES_PER_MINUTE`, where `0` means looking only. Opening pages is not limited.
+
+Guests see example drafts, not the real ones, because those can hold what other people typed. What a
+guest types is not saved. Guests get keyword rules once half the daily limit for Claude is spent, so
+the rest stays for the others. The sign-in works only while HubSpot is simulated. To close it, remove
+the setting and deploy again.
 
 ### Emailing approved drafts
 

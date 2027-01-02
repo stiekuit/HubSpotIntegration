@@ -19,18 +19,20 @@ class Budget:
     """Without a store, nothing is logged and there is no limit."""
 
     def __init__(self, store: Store | None = None, daily_usd: float = 0,
-                 alerts: Alerts | None = None) -> None:
+                 alerts: Alerts | None = None, *, share: float = 1) -> None:
+        """share: how much of the daily limit may be spent by anyone before this stops."""
         self._store = store
         self._alerts = alerts
         self._daily_usd = daily_usd
+        self._share = share
 
     def allows(self, usage: Usage) -> bool:
         """Checked before each job, so the last job of the day can go slightly over."""
         if not self._store:
             return True
-        if self._store.spent_since(_today()) < self._daily_usd:
+        if self._store.spent_since(_today()) < self._daily_usd * self._share:
             return True
-        usage.fail(f"{LIMIT} of ${self._daily_usd:g} reached")
+        usage.fail(f"{LIMIT} of ${self._daily_usd * self._share:g} reached")
         return False
 
     def record(self, kind: str, reference: str, by_claude: bool, usage: Usage) -> None:
