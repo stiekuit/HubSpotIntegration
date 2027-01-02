@@ -120,6 +120,12 @@ def create_router(
                           max_age=SESSION_HOURS * 3600, samesite="lax", secure=secure)
         return answer
 
+    @router.post("/sign-out")
+    def close_session() -> RedirectResponse:
+        answer = RedirectResponse("/sign-in", 303, HEADERS)
+        answer.delete_cookie(COOKIE)
+        return answer
+
     @router.get("/")
     def start(_: User) -> HTMLResponse:
         return show("/", "AI reads the CRM. Code sets the rules. A person presses send.",

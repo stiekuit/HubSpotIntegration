@@ -13,7 +13,7 @@ h1,h2,h3,p{margin:0;text-wrap:pretty}h1{font-size:34px;line-height:1.15;letter-s
 h2{font-size:22px;line-height:1.25}h3{font-size:16px}.big h1{font-size:clamp(34px,5vw,46px);
 line-height:1.08}.big{max-width:820px;padding:20px 0 8px}
 body>header{background:#14202b;color:#fff}.bar{max-width:1200px;margin:auto;padding:12px 24px;
-display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center}.bar b{font-size:19px}
+display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}.bar b{font-size:19px}
 nav{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 auto}nav a{color:#fff;text-decoration:none;
 font-weight:500;padding:10px 12px;border-radius:6px}nav a:hover{color:#fff;background:#2b3a48}
 nav a[aria-current]{background:#2443c4}.bar small{font-size:14px;color:#dce3e9}
@@ -32,7 +32,17 @@ font-weight:600;min-height:46px;padding:10px 20px;border-radius:6px;border:1px s
 background:#2443c4;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,.button:hover{background:#16308f;color:#fff}button.quiet,.button.quiet{
 background:#fff;color:#1a2630;border-color:#87929d;font-weight:500}button.quiet:hover,
-.button.quiet:hover{background:#e8edff}button[aria-busy]{opacity:.6;cursor:progress}.row{display:flex;flex-wrap:wrap;gap:12px;
+.button.quiet:hover{background:#e8edff}button[aria-busy]{opacity:.6;cursor:progress}
+.busy{position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;
+padding:24px;background:rgba(20,32,43,.6);cursor:progress;animation:show .2s .15s both}
+.busy div{background:#fff;color:#1a2630;border-radius:12px;padding:36px 44px;max-width:420px;
+display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
+.busy strong{font-size:28px;line-height:1.2}.busy i{width:52px;height:52px;border-radius:50%;
+border:6px solid #d5dbe1;border-top-color:#2443c4;animation:turn 1s linear infinite}
+@keyframes turn{to{transform:rotate(1turn)}}@keyframes show{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.busy i{animation-duration:6s}}
+.bar form{margin:0}.bar button{min-height:40px;padding:6px 14px;background:none;
+border-color:#87929d}.bar button:hover{background:#2b3a48}.row{display:flex;flex-wrap:wrap;gap:12px;
 align-items:center}:focus-visible{outline:3px solid #7c93f2;outline-offset:2px}
 dl{margin:0}dl>div{display:flex;flex-wrap:wrap;gap:2px 12px;padding:10px 0;
 border-bottom:1px solid #e4e8ec}dt{flex:0 0 110px;font-weight:500}dd{margin:0;flex:1 1 200px;
@@ -81,7 +91,9 @@ def page(site: str, path: str, title: str, intro: str, body: str, *, simulated: 
     return _document(
         f"{title} - {site}",
         f'<header><div class="bar"><b>{e(site)}</b><nav aria-label="Main">{links}</nav>'
-        f'<small>{where}</small></div></header><main>'
+        f'<div class="row"><small>{where}</small>'
+        '<form method="post" action="/sign-out"><button>Sign out</button>'
+        '</form></div></div></header><main>'
         f'<div class="lead{" big" if path == "/" else ""}"><h1>{e(title)}</h1>'
         f'<p class="soft">{e(intro)}</p></div>{body}</main>')
 
@@ -140,16 +152,12 @@ document.addEventListener("submit", event => {
     event.submitter.setAttribute("aria-busy", "true");
     event.submitter.textContent = "Working\u2026";
   }
-  const note = document.createElement("p");
-  note.className = "note";
-  note.setAttribute("role", "status");
-  note.textContent = "Working on it. This can take up to a minute, so there is no need to " +
-    "press again.";
-  const result = document.getElementById("result");
-  if (result) {  // hide the old answer, but keep it: it may hold the form being sent
-    for (const old of result.children) { old.style.display = "none"; }
-    result.append(note);
-  } else { event.target.append(note); }
+  const busy = document.createElement("div");
+  busy.className = "busy";
+  busy.setAttribute("role", "status");
+  busy.innerHTML = "<div><i></i><strong>Working\u2026</strong>" +
+    "<span>This can take up to a minute. Please keep this page open.</span></div>";
+  page.append(busy);
 });
 window.addEventListener("pageshow", event => { if (event.persisted) { location.reload(); } });
 """
