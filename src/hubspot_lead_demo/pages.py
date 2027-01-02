@@ -54,6 +54,10 @@ tbody tr:last-child td{border-bottom:0}.signin{background:#14202b;color:#fff;min
 display:flex;align-items:center}.signin main{max-width:1000px;width:100%;display:grid;
 grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:48px;align-items:center}
 .signin .card{color:#1a2630;padding:32px}.signin p{font-size:18px}.signin .card p{font-size:16px}
+@media(max-width:700px){table{min-width:0}table,tbody,tr,td{display:block}thead{display:none}
+tr{padding:10px 0;border-bottom:1px solid #d5dbe1}tbody tr:last-child{border-bottom:0}
+td{display:grid;grid-template-columns:118px minmax(0,1fr);gap:12px;padding:5px 16px;border:0;
+overflow-wrap:anywhere}td::before{content:attr(data-label);font-size:14px;color:#4a5763}}
 """
 MENU = [("/", "Start"), ("/score", "Score an enquiry"), ("/drafts", "Review drafts"),
         ("/results", "Compare results"), ("/monitoring", "Monitor runs")]
@@ -286,7 +290,10 @@ def _when(at: str) -> str:
 
 def table(heads: list[str], rows: list[list[Any]]) -> str:
     top = "".join(f"<th>{e(h)}</th>" for h in heads)
-    body = "".join("<tr>" + "".join(f"<td>{e(c)}</td>" for c in row) + "</tr>" for row in rows)
+    # On a phone each row becomes a block, and the label stands in for the column heading.
+    body = "".join("<tr>" + "".join(f'<td data-label="{e(h)}">{e(c)}</td>'
+                                    for h, c in zip(heads, row, strict=True)) + "</tr>"
+                   for row in rows)
     return (f'<div class="wide" tabindex="0"><table><thead><tr>{top}</tr></thead>'
             f"<tbody>{body}</tbody></table></div>")
 
@@ -305,9 +312,9 @@ def monitoring(
              f"${limit:.2f} daily limit</div></div>", "<h2>By job</h2>"]
     if runs:
         parts.append(table(
-            ["Job", "Runs", "By Claude", "Failed over to rules", "Tool calls (errors)", "Cost",
-             "Cost each", "Seconds each"],
-            [[r["kind"], r["runs"], r["by_claude"], r["failed"],
+            ["Job", "Runs", "By Claude", "Failed over to rules", "Rules, Claude off",
+             "Tool calls (errors)", "Cost", "Cost each", "Seconds each"],
+            [[r["kind"], r["runs"], r["by_claude"], r["failed"], r["claude_off"],
               f"{r['tool_calls']} ({r['tool_errors']})", cost(r["cost_usd"]), cost(r["cost_each"]),
               "no data" if r["seconds_each"] is None else f"{r['seconds_each']:.1f}"]
              for r in runs]))

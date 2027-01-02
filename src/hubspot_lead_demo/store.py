@@ -106,6 +106,7 @@ class Store:
         return self._all("""SELECT kind, COUNT(*) AS runs,
             SUM(CASE WHEN source = 'claude' THEN 1 ELSE 0 END) AS by_claude,
             SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END) AS failed,
+            SUM(CASE WHEN source <> 'claude' AND error = '' THEN 1 ELSE 0 END) AS claude_off,
             SUM(tool_calls) AS tool_calls, SUM(tool_errors) AS tool_errors,
             SUM(cost_usd) AS cost_usd,
             AVG(CASE WHEN source = 'claude' THEN cost_usd END) AS cost_each,
