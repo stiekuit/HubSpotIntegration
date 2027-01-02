@@ -133,7 +133,8 @@ business. Costs are estimates: tokens used times list price.
 
 ## Running it
 
-- **Control:** nothing reaches HubSpot from the pages until a signed-in person approves it. The
+- **Control:** a draft reaches HubSpot only after a signed-in person approves it. A
+  scored enquiry is written at once, as it would be from a website form. The
   name typed at sign-in is saved with the decision. Two people approving the same draft create one
   task.
 - **Cost:** every AI run is logged with tokens, cost, time and errors. At `DAILY_AI_BUDGET_USD`
