@@ -125,7 +125,8 @@ def sign_in(site: str, problem: str = "", done: str = "") -> str:
         'autocomplete="username" required><p class="soft small">It is saved with the drafts you '
         "approve. The owner signs in as admin.</p></div>"
         '<div><label for="password">Password</label><input id="password" name="password" '
-        'type="password" autocomplete="current-password" required></div>'
+        'type="password" data-password autocomplete="current-password" required></div>'
+        f"{SHOW_TYPED}"
         "<button>Open the demo</button></form></main>", "signin")
 
 
@@ -158,6 +159,9 @@ def start() -> str:
         'simple rules</a> or <a href="/monitoring">what happened on every run</a>.</p>')
 
 
+SHOW_TYPED = ('<label class="check small"><input type="checkbox" data-show>'
+              "<span>Show password</span></label>")
+
 # Scoring and drafting take a while. Show that, and ignore further clicks until the answer comes.
 # The button is not disabled, because its own name and value must still be sent.
 SCRIPT = """
@@ -175,6 +179,12 @@ document.addEventListener("submit", event => {
   busy.innerHTML = "<div><i></i><strong>Working\u2026</strong>" +
     "<span>This can take up to a minute. Please keep this page open.</span></div>";
   page.append(busy);
+});
+document.addEventListener("change", event => {
+  if (!event.target.matches("[data-show]")) { return; }
+  for (const field of event.target.form.querySelectorAll("[data-password]")) {
+    field.type = event.target.checked ? "text" : "password";
+  }
 });
 window.addEventListener("pageshow", event => { if (event.persisted) { location.reload(); } });
 """

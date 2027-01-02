@@ -173,7 +173,8 @@ Costs are estimates: tokens used times list price.
 - **People:** each person has their own sign-in. Viewers look, reviewers also score enquiries and
   decide on drafts, and admins also manage people and settings. The server checks the role on every
   request, so a new role or a removal counts at once. `admin` with `ADMIN_PASSWORD` always works, so
-  nobody can lock everyone out.
+  nobody can lock everyone out. Each copy of the demo has its own database, so a person added on a PC
+  can't sign in to a hosted copy until they are added there too.
 - **Alerts:** under **Settings** an admin picks who gets an email, and for what: Claude failed,
   HubSpot did not answer, spending near the daily limit, a new draft, a draft that waited too long,
   and a daily summary. The same alert repeats only after a set number of hours. Alerts never hold a

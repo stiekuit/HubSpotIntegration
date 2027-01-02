@@ -120,6 +120,19 @@ def test_people_need_a_free_name_and_a_long_password(web):  # noqa: F811
     assert "set on the server" in web.get("/account").text
 
 
+def test_failed_sign_in_says_where_and_logs_why(web, caplog):  # noqa: F811
+    add(web, "viewer")
+    assert "can sign in only at <b>testserver</b>" in web.get("/settings").text
+    pages = [TestClient(web.app).post("/sign-in", data={"name": name, "password": "wrong-secret"})
+             for name in ("mia", "stranger")]
+    assert [page.status_code for page in pages] == [401, 401]
+    assert pages[0].text == pages[1].text and "site where the person was added" in pages[0].text
+    assert "refused: wrong password" in caplog.text
+    assert "refused: no such person here" in caplog.text
+    for private in ("mia", "stranger", "wrong-secret"):
+        assert private not in caplog.text.lower()
+
+
 def test_one_persons_form_value_does_not_work_for_another(web):  # noqa: F811
     viewer, _ = add(web, "viewer")
     assert web.post("/find", data={"token": own_token(viewer)}).status_code == 403

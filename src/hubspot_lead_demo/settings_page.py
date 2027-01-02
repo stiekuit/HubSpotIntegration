@@ -1,7 +1,7 @@
 """The HTML of the settings and account pages."""
 
 from .alerts import KINDS, Choices
-from .pages import _when, e, table
+from .pages import SHOW_TYPED, _when, e, table
 from .people import MAX_PASSWORD, MIN_PASSWORD, ROLES
 from .store import Row
 
@@ -14,7 +14,8 @@ def _notices(message: str, problem: str) -> str:
 def _password(field: str, label: str, name: str = "password", *, new: bool = True) -> str:
     limits = f'minlength="{MIN_PASSWORD}" maxlength="{MAX_PASSWORD}" ' if new else ""
     return (f'<div><label for="{field}">{label}</label><input id="{field}" name="{name}" '
-            f'type="password" {limits}autocomplete="{"new" if new else "current"}-password" '
+            'type="password" data-password '
+            f'{limits}autocomplete="{"new" if new else "current"}-password" '
             "required></div>")
 
 
@@ -32,10 +33,11 @@ def _person(user: Row, hidden: str) -> str:
         f'{start}<select name="role" aria-label="Role of {name}">{_roles(user["role"])}</select>'
         '<button class="quiet" name="action" value="role">Change role</button></form>'
         f'<details><summary>New password</summary>{start}'
-        f'<input name="password" type="password" aria-label="New password for {name}" '
+        f'<input name="password" type="password" data-password '
+        f'aria-label="New password for {name}" '
         f'minlength="{MIN_PASSWORD}" maxlength="{MAX_PASSWORD}" autocomplete="new-password" '
         'required><button class="quiet" name="action" value="password">Save password</button>'
-        f"</form></details><details><summary>Remove</summary>{start}"
+        f"{SHOW_TYPED}</form></details><details><summary>Remove</summary>{start}"
         '<button class="danger" name="action" value="remove">Yes, remove this person</button>'
         "</form></details></section>")
 
@@ -46,7 +48,7 @@ def _number(name: str, label: str, value: int, low: int, high: int) -> str:
 
 
 def settings(users: list[Row], choices: Choices, sent: list[Row], token: str, message: str,
-             problem: str, *, mail_ready: bool) -> str:
+             problem: str, *, mail_ready: bool, address: str) -> str:
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
     about = "".join(f"<div><dt>{role.title()}</dt><dd>{what}</dd></div>"
                     for role, what in ROLES.items())
@@ -62,13 +64,15 @@ def settings(users: list[Row], choices: Choices, sent: list[Row], token: str, me
     rows = [[_when(a["at"]), a["title"], a["recipients"], a["problem"] or "Sent"] for a in sent]
     return (
         _notices(message, problem) + "<h2>People</h2>"
+        f'<p class="note">These people can sign in only at <b>{e(address)}</b>. A copy of the demo '
+        "on another computer or website has its own list, so add them there too.</p>"
         f'<div class="two"><form class="card" method="post" action="/settings/people">{hidden}'
         "<h3>Add a person</h3>"
         '<div><label for="name">Name</label><input id="name" name="name" maxlength="60" '
         'autocomplete="off" required></div>'
         f'<div><label for="role">Role</label><select id="role" name="role">{_roles("viewer")}'
         "</select></div>" + _password("new", f"First password, {MIN_PASSWORD} characters or more")
-        + f'<dl>{about}</dl><div><button>Add person</button></div></form>'
+        + SHOW_TYPED + f'<dl>{about}</dl><div><button>Add person</button></div></form>'
         f'<div class="lead">{people}<p class="soft small">You can also always sign in as admin '
         "with the password set on the server.</p></div></div>"
         f'<h2>Alerts by email</h2>{missing}<div class="two">'
@@ -108,4 +112,4 @@ def account(can_change: bool, token: str, message: str, problem: str) -> str:
         f'<input type="hidden" name="token" value="{e(token)}"><h2>Change your password</h2>'
         + _password("current", "Current password", "current", new=False)
         + _password("next", f"New password, {MIN_PASSWORD} characters or more")
-        + "<div><button>Change password</button></div></form>")
+        + SHOW_TYPED + "<div><button>Change password</button></div></form>")
