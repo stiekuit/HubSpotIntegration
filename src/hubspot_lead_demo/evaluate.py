@@ -18,9 +18,11 @@ from .claude import Usage
 from .knowledge import Library
 from .models import Lead
 from .qualifier import Qualifier
+from .replies import write_reply
 
 CASES = Path(__file__).parent / "eval_cases"
 GIVE_UP_AFTER = 2
+REPLY_CASES = (1, 6, 8, 14)  # enquiries 6 and 14 are in German and ask for a case study
 # Claude's latest complete run on the enquiries. The results page shows it. No file, no numbers.
 CLAUDE_RUN = CASES / "claude_run.json"
 
@@ -147,6 +149,30 @@ def write_drafts(claude: anthropic.Anthropic, model: str) -> Result:
     return result
 
 
+def write_replies(claude: anthropic.Anthropic, model: str) -> Result:
+    """Replies to four of the enquiries. Code can check their form; a person must read them."""
+    result, library, passed, usages = Result("Replies by Claude"), Library(), 0, []
+    leads = load("leads")
+    for number in REPLY_CASES:
+        case, usage = leads[number - 1], Usage()
+        lead = Lead(email=f"case{number}@example.com", company=case.get("company", ""),
+                    job_title=case.get("job_title", ""), message=case["message"])
+        draft = write_reply(claude, model, lead, library, usage)
+        usages.append(usage)
+        if not draft:
+            result.mistakes.append(f"case {number}: no reply ({usage.error})")
+            if len(result.mistakes) >= GIVE_UP_AFTER and not passed:
+                result.lines.append(f"Stopped: {usage.error}.")
+                return result
+            continue
+        passed += 1
+        result.lines.append(f"They wrote: {case['message']}\n{draft.subject}\n{draft.message}\n"
+                            f"(case study: {', '.join(draft.sources) or 'none'})\n")
+    result.lines += [f"replies that passed the checks: {passed} of {len(REPLY_CASES)}",
+                     _use(usages, "reply")]
+    return result
+
+
 def _history(case: dict[str, Any], now: datetime) -> Callable[[], dict[str, Any]]:
     closed = now - timedelta(days=case["days"])
     return lambda: {
@@ -160,5 +186,6 @@ def _history(case: dict[str, Any], now: datetime) -> Callable[[], dict[str, Any]
 def evaluate(claude: anthropic.Anthropic | None, model: str) -> list[Result]:
     results = [score_leads(None, model), find_case_studies()]
     if claude:
-        results += [score_leads(claude, model), write_drafts(claude, model)]
+        results += [score_leads(claude, model), write_drafts(claude, model),
+                    write_replies(claude, model)]
     return results

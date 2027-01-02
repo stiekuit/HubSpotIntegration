@@ -27,7 +27,7 @@ align-items:start}.two.even{align-items:stretch}.card{background:#fff;border:1px
 border-radius:8px;padding:24px;display:flex;flex-direction:column;gap:18px;min-width:0}
 .note,.warn{border-radius:6px;padding:12px 16px;max-width:820px;background:#e8edff}
 .warn{background:#fff0c2;color:#4a3500}label{display:block;font-weight:600;font-size:14px;
-margin-bottom:6px}input,textarea{width:100%;font:inherit;color:inherit;background:#fff;
+margin-bottom:6px}input,textarea,select{width:100%;font:inherit;color:inherit;background:#fff;
 border:1px solid #87929d;border-radius:6px;padding:11px 12px}textarea{min-height:230px;
 resize:vertical;display:block}textarea.short{min-height:130px}button,.button{font:inherit;
 font-weight:600;min-height:46px;padding:10px 20px;border-radius:6px;border:1px solid #2443c4;
@@ -44,7 +44,9 @@ border:6px solid #d5dbe1;border-top-color:#2443c4;animation:turn 1s linear infin
 @keyframes turn{to{transform:rotate(1turn)}}@keyframes show{from{opacity:0}}
 @media(prefers-reduced-motion:reduce){.busy i{animation-duration:6s}}
 details{display:flex;flex-wrap:wrap;gap:12px}summary{min-height:46px;padding:10px 8px;
-color:#a33c08;cursor:pointer;font-weight:500}button.danger{background:#a33c08;border-color:#a33c08}
+cursor:pointer;font-weight:500}details select{width:auto;max-width:100%;
+margin:0 12px 8px 0}button.danger{
+background:#a33c08;border-color:#a33c08}
 button.danger:hover{background:#7d2d05}
 .bar form{margin:0}.bar button{min-height:40px;padding:6px 14px;background:none;
 border-color:#87929d}.bar button:hover{background:#2b3a48}.row{display:flex;flex-wrap:wrap;gap:12px;
@@ -132,7 +134,8 @@ def start() -> str:
             ("AI", "Marks fit, intent and urgency from 0 to 10"),
             ("Code", "Turns the marks into hot, warm or cold"),
             ("Code", "Writes the contact, company, deal and note once"),
-            ("Person", "Reads the reason and replies")])
+            ("AI", "Drafts a reply when the enquiry is promising"),
+            ("Person", "Edits, approves, rejects or deletes the reply")])
         + '<div><a class="button" href="/score">Score an enquiry</a></div></section>'
         '<section class="card"><h2>Win back a quiet customer</h2>'
         '<p class="soft">Past customers go silent. Find the ones worth a message, and check what '
@@ -167,19 +170,21 @@ document.addEventListener("submit", event => {
 window.addEventListener("pageshow", event => { if (event.persisted) { location.reload(); } });
 """
 
+FIELDS = ("email", "first_name", "job_title", "message")
 EXAMPLES = [
-    ("Ready to buy", "thandi@northwind.example.com", "Head of Operations",
+    ("Ready to buy", "thandi@northwind.example.com", "Thandi", "Head of Operations",
      "We need a HubSpot integration with an AI agent this quarter. Budget is approved. "
      "Can we get a proposal and a demo?"),
-    ("Just asking", "sam@brightpath.example.com", "Marketing Manager",
+    ("Just asking", "sam@brightpath.example.com", "Sam", "Marketing Manager",
      "Could you send pricing for CRM automation?"),
-    ("Not a buyer", "student@gmail.com", "", "I am writing an essay about chatbots. Any tips?"),
+    ("Not a buyer", "student@gmail.com", "Alex", "",
+     "I am writing an essay about chatbots. Any tips?"),
 ]
 
 
 def score(fields: dict[str, str], token: str, result: SyncResult | None, problem: str) -> str:
     hidden = f'<input type="hidden" name="token" value="{e(token)}">'
-    email, title, message = (fields.get(k, "") for k in ("email", "job_title", "message"))
+    email, first_name, title, message = (fields.get(k, "") for k in FIELDS)
     examples = "".join(f'<a class="button quiet" href="/score?example={n}">{e(x[0])}</a>'
                        for n, x in enumerate(EXAMPLES))
     fault = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
@@ -188,6 +193,8 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
         f'<div class="row">{examples}</div>{fault}'
         '<div><label for="email">Email</label><input id="email" name="email" required '
         f'maxlength="254" value="{e(email)}"></div>'
+        '<div><label for="first">First name</label><input id="first" name="first_name" '
+        f'maxlength="100" value="{e(first_name)}"></div>'
         '<div><label for="title">Job title</label><input id="title" name="job_title" '
         f'maxlength="200" value="{e(title)}"></div>'
         '<div><label for="message">Message</label><textarea class="short" id="message" '
@@ -199,6 +206,7 @@ def score(fields: dict[str, str], token: str, result: SyncResult | None, problem
     else:
         again = (f'<form method="post" action="/score">{hidden}'
                  f'<input type="hidden" name="email" value="{e(email)}">'
+                 f'<input type="hidden" name="first_name" value="{e(first_name)}">'
                  f'<input type="hidden" name="job_title" value="{e(title)}">'
                  f'<input type="hidden" name="message" value="{e(message)}">'
                  '<button class="quiet">Send the same form again</button></form>')
@@ -221,7 +229,13 @@ def _scored(email: str, result: SyncResult) -> str:
                                     ("Urgency", q.urgency, 2)))
     by = "Claude" if q.source == "claude" else "keyword rules"
     deal = ("None, because the enquiry is cold" if not result.deal_id else
-            f"{result.deal_id}, {'created' if result.deal_created else 'already there'}")
+            f"{result.deal_id}, {'created' if result.deal_created else 'already open'}")
+    contact = f"{email}, {'created' if result.contact_created else 'updated'}"
+    if result.kept_score:
+        contact += f". Keeps its higher score of {result.kept_score} while the deal is open"
+    reply = ('<div><h3>Reply</h3><p>A draft is waiting for your approval.</p></div>'
+             '<div><a class="button" href="/drafts">Review the reply</a></div>'
+             if result.reply_drafted and not result.already_processed else "")
     return repeat + (
         f'<div class="score"><strong>{q.score}</strong><span class="soft">out of 100</span>'
         f'<span class="tier {q.tier}">{q.tier.title()}</span></div><div>{marks}</div>'
@@ -229,10 +243,10 @@ def _scored(email: str, result: SyncResult) -> str:
         f'<p class="soft small">Scored by {by}</p></div>'
         f"<div><h3>Suggested next step</h3><p>{e(q.next_step)}</p></div>"
         "<div><h3>Written to HubSpot</h3>" + _facts([
-            ("Contact", f"{email}, {'created' if result.contact_created else 'updated'}"),
+            ("Contact", contact),
             ("Company", result.company_id or "None, because the address is personal"),
             ("Deal", deal), ("Note", "The score, the reason and the original message")])
-        + "</div>")
+        + "</div>" + reply)
 
 
 def _facts(rows: list[tuple[str, Any]]) -> str:
@@ -284,6 +298,43 @@ def _writer(source: str) -> str:
     return "Claude" if source == "claude" else "a template"
 
 
+REASONS = ("Wrong or made-up facts", "Not useful to the customer", "Wrong tone or wording",
+           "Wrong person or time", "Something else")
+
+
+def _draft(d: Row, hidden: str) -> str:
+    """One waiting draft, with everything the approver needs to judge it."""
+    i, reply = e(d["id"]), d["kind"] == "reply"
+    fault = f'<p class="bad">{e(d["problem"])}</p>' if d["problem"] else ""
+    about = "New enquiry" if reply else f"Quiet for {d['quiet_days']} days"
+    facts = [("They wrote", d["enquiry"])] if reply else []
+    facts += [("Note for you" if reply else "Reason", d["reason"]),
+              ("Case study", ", ".join(d["sources"]) or "None used"), ("To", d["contact_email"])]
+    options = "".join(f"<option>{e(reason)}</option>" for reason in REASONS)
+    hint = ("The enquiry stays in HubSpot, whatever you choose here." if reply else
+            "Rejecting leaves the account alone for 180 days. Deleting lets it be found again.")
+    return (
+        f'<form class="card" method="post" action="/drafts/{i}">{hidden}'
+        f'<div><h2>{e(d["company_name"])}</h2><p class="soft small">{about}. '
+        f'Written by {_writer(d["source"])}.</p></div>{fault}{_facts(facts)}'
+        f'<div><label for="s{i}">Subject</label><input id="s{i}" name="subject" required '
+        f'maxlength="200" value="{e(d["subject"])}"></div>'
+        f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
+        f'maxlength="5000">\n{e(d["message"])}</textarea></div>'
+        # The Enter key presses the first button, so that one must be harmless.
+        '<div class="row"><button class="quiet" name="action" value="save">Save changes'
+        '</button><button name="action" value="approve">Approve and save task</button></div>'
+        '<div><details><summary>Reject draft</summary>'
+        f'<select name="reason" aria-label="Why reject it?"><option value="">Why? (optional)'
+        f'</option>{options}</select>'
+        '<button class="danger" name="action" value="reject" formnovalidate>Yes, reject it'
+        "</button></details><details><summary>Delete draft</summary>"
+        '<button class="danger" name="action" value="delete" formnovalidate>Yes, delete it'
+        "</button></details></div>"
+        f'<p class="soft small">{hint} Changes that are not saved are lost when you use a button '
+        "on another draft.</p></form>")
+
+
 def drafts(waiting: list[Row], done: list[Row], token: str, message: str, problem: str,
            *, can_reset: bool, left_alone: list[Row] | None) -> str:
     """left_alone is only given straight after a search."""
@@ -293,6 +344,13 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         parts.append(f'<p class="note" role="status">{e(message)}</p>')
     if problem:
         parts.append(f'<p class="warn" role="alert">{e(problem)}</p>')
+    replies = [_draft(d, hidden) for d in waiting if d["kind"] == "reply"]
+    quiet = [_draft(d, hidden) for d in waiting if d["kind"] != "reply"]
+    parts.append("<h2>Replies to new enquiries</h2>")
+    parts.append(f'<div class="two">{"".join(replies)}</div>' if replies else
+                 '<div class="card"><p>No replies are waiting. '
+                 '<a href="/score">Score an enquiry</a> to get one.</p></div>')
+    parts.append("<h2>Messages to quiet accounts</h2>")
     parts.append(
         f'<form class="row" method="post" action="/find">{hidden}'
         "<button>Find quiet accounts</button>"
@@ -306,40 +364,15 @@ def drafts(waiting: list[Row], done: list[Row], token: str, message: str, proble
         items = "".join(f"<li><b>{e(s['name'])}</b> {e(s['why'])}.</li>" for s in left_alone)
         parts.append(f'<div class="card"><h2>Accounts left alone</h2><ul>{items}</ul>'
                      f'<p class="soft small">{again}</p></div>')
-    if not waiting:
-        parts.append('<p class="card">No drafts are waiting.</p>')
-    cards = []
-    for d in waiting:
-        fault = f'<p class="bad">{e(d["problem"])}</p>' if d["problem"] else ""
-        i = e(d["id"])
-        cards.append(
-            f'<form class="card" method="post" action="/drafts/{i}">{hidden}'
-            f'<div><h2>{e(d["company_name"])}</h2><p class="soft small">Quiet for '
-            f'{d["quiet_days"]} days. Written by {_writer(d["source"])}.</p></div>{fault}'
-            + _facts([("Reason", d["reason"]),
-                      ("Case study", ", ".join(d["sources"]) or "None used"),
-                      ("To", d["contact_email"])])
-            + f'<div><label for="s{i}">Subject</label><input id="s{i}" name="subject" required '
-            f'maxlength="200" value="{e(d["subject"])}"></div>'
-            f'<div><label for="m{i}">Message</label><textarea id="m{i}" name="message" required '
-            f'maxlength="5000">\n{e(d["message"])}</textarea></div>'
-            # The Enter key presses the first button, so that one must be harmless.
-            '<div class="row"><button class="quiet" name="action" value="save">Save changes'
-            '</button><button name="action" value="approve">Approve and save task</button></div>'
-            '<div class="row"><button class="quiet" name="action" value="reject" formnovalidate>'
-            "Reject draft</button><details><summary>Delete draft</summary>"
-            '<button class="danger" name="action" value="delete" formnovalidate>Yes, delete it'
-            "</button></details></div>"
-            '<p class="soft small">Rejecting leaves the account alone for 180 days. Deleting lets '
-            "it be found again. Changes that are not saved are lost when you use a button "
-            "on another draft.</p></form>")
-    if cards:
-        parts.append(f'<div class="two">{"".join(cards)}</div>')
+    parts.append(f'<div class="two">{"".join(quiet)}</div>' if quiet else
+                 '<p class="card">No messages are waiting.</p>')
     if done:
-        rows = [[d["company_name"], d["status"], d["decided_by"], d["task_id"] or "none",
+        rows = [[d["company_name"], "reply" if d["kind"] == "reply" else "reconnect",
+                 d["status"] + (f": {d['reject_reason'].lower()}" if d["reject_reason"] else ""),
+                 d["decided_by"], d["task_id"] or "none",
                  _when(d["updated_at"])] for d in done]
-        parts.append("<h2>Recently decided</h2>"
-                     + table(["Company", "Result", "By", "HubSpot task", "When (UTC)"], rows))
+        heads = ["Company", "Draft", "Result", "By", "HubSpot task", "When (UTC)"]
+        parts.append("<h2>Recently decided</h2>" + table(heads, rows))
     if can_reset:
         parts.append(f'<form method="post" action="/reset">{hidden}'
                      '<button class="quiet">Start the demo again</button></form>')
@@ -363,7 +396,7 @@ def table(heads: list[str], rows: list[list[Any]]) -> str:
 def monitoring(
     runs: list[Row], decisions: dict[str, dict[str, int]], failures: list[Row],
     latest: list[Row], spent_today: float, limit: float, days: int,
-    daily: list[Row], today: date,
+    reasons: list[Row], daily: list[Row], today: date,
 ) -> str:
     def cost(value: float | None) -> str:
         return "no data" if value is None else f"${value:.4f}"
@@ -391,6 +424,10 @@ def monitoring(
             ["Written by", "Approved as is", "Approved after edits", "Rejected"],
             [[_writer(source), n["as is"], n["edited"], n["rejected"]]
              for source, n in sorted(decisions.items())]))
+    if reasons:
+        parts.append("<h2>Why drafts were rejected</h2>" + table(
+            ["Reason", "Drafts"], [[r["reason"] or "No reason given", r["drafts"]]
+                                   for r in reasons]))
     for title, rows, empty in (("Latest problems", failures, "None."),
                                ("Latest runs", latest, "No runs yet.")):
         parts.append(f"<h2>{title}</h2>")

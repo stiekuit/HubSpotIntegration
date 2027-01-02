@@ -1,11 +1,14 @@
 # HubSpot AI lead demo
 
 A website enquiry comes in. Claude scores it, and HubSpot gets the contact, the company, a deal
-when the lead is worth one, and a note that explains the score to the sales rep.
+when the lead is worth one, and a note that explains the score to the sales rep. For a promising
+enquiry Claude also drafts a reply.
 
 It also works on the customers you already have: it finds accounts that went quiet, works out a
-reason to get in touch, and drafts a message. A person approves it on a web page, and only then
-it becomes a HubSpot task.
+reason to get in touch, and drafts a message.
+
+A person approves each draft on a web page, and only then it becomes a HubSpot task. The app never
+sends an email.
 
 ## Try it in two minutes, with no accounts
 
@@ -52,6 +55,10 @@ flowchart LR
   C -->|three marks and a summary| R[Tier rules in code]
   R --> P
   P --> H[(HubSpot: contact, company, deal, note)]
+  P -->|hot, warm or open deal| A[Claude agent drafts a reply]
+  A <-->|search_case_studies| K[Case studies]
+  A --> V[Checks in code, then a person approves]
+  V --> T[HubSpot task]
   H -->|signed webhook| W[Signature check and log]
 ```
 
@@ -72,7 +79,9 @@ flowchart LR
 | `hubspot.py` | HubSpot client: retries, upsert, search, links between records |
 | `qualifier.py` | Asks Claude for marks, turns them into a tier, falls back to rules |
 | `pipeline.py` | The steps for one lead, and the custom properties |
-| `reactivation.py` | Finds quiet accounts, drafts a message, saves it as a task |
+| `replies.py` | Drafts a reply to a promising enquiry |
+| `reactivation.py` | Finds quiet accounts and drafts a message to each |
+| `handover.py` | Turns an approved draft into one HubSpot task, after a last check |
 | `agent.py` | Claude looks things up, drafts, and corrects the draft when a check fails |
 | `knowledge.py`, `case_studies/` | Keyword search (BM25) over six made-up case studies |
 | `claude.py`, `budget.py` | Claude settings, errors, cost of each call, and the daily limit |
@@ -96,6 +105,18 @@ Claude gives 0-10 marks for fit, intent and urgency. Code calculates
 | under 40 | cold | no |
 
 The weights and limits are starting values, not tuned on real leads.
+
+Someone who already has an open deal gets no second one: the new enquiry's note and reply go to
+that deal. While it is open, the contact keeps its highest score.
+
+## Replying to new enquiries
+
+A hot or warm enquiry, or any enquiry from someone with an open deal, gets a drafted reply on the
+**Review drafts** page. Claude can search the case studies, and the same checks in code apply as
+below. Without Claude, a template is used. A person edits, approves, rejects or deletes the reply.
+An approved one becomes a HubSpot task, linked to the contact, company and deal, for the owner of
+the contact or company. Approval stops when someone has already been in touch, or the deal is
+closed.
 
 ## Reconnecting with quiet accounts
 
@@ -122,8 +143,8 @@ It never sends an email. A salesperson checks the draft and decides.
 
 ## Does Claude beat the rules?
 
-`hubspot-lead-demo evaluate` runs 24 enquiries, 16 case study searches and 4 quiet accounts, and
-prints quality, cost and time. The **Compare results** page shows each enquiry. Results from one run
+`hubspot-lead-demo evaluate` runs 24 enquiries, 16 case study searches, 4 quiet accounts and 4
+replies, and prints quality, cost and time. The **Compare results** page shows each enquiry. Results from one run
 on 2 January 2027 with Claude Opus 5.6:
 
 | Measure | Rules | Claude |
@@ -153,7 +174,8 @@ Costs are estimates: tokens used times list price.
   (2 by default), rules and templates take over until the next day, UTC.
 - **Failure:** if HubSpot fails during an approval, the draft goes back to waiting. Trying again
   first looks for a task that was already created.
-- **Monitoring:** `/monitoring` shows cost, failures and what people did with the drafts.
+- **Monitoring:** `/monitoring` shows cost, failures, what people did with the drafts, and why they
+  rejected some.
   `/healthz` answers 503 when the database is down.
 - **Privacy:** the run log holds IDs and numbers only. The drafts table does hold the contact's
   email address and the message.
@@ -183,12 +205,13 @@ Costs are estimates: tokens used times list price.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.
 - A task has an assignee only if the company has an owner in HubSpot.
 - The whole flow has run once from a PC against a HubSpot test account: Claude scored two enquiries,
-  and a person approved one of Claude's drafts, which became a task. What happens when Claude fails
+  and a person approved one of Claude's drafts, which became a task. That was before replies to new
+  enquiries were added. What happens when Claude fails
   has only been tested with scripted answers.
 - A double click is caught when one copy of the app is running. Several copies could still save a
   second note, or pay for the same draft twice.
 - The demo runs online with the simulated HubSpot. It has not run online against a real account, and
-  the Docker image has not been built yet.
+  the Docker image has only been built and started in the automatic checks.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
   the same moment can add to that.
 - All users share one password, and wrong attempts are slowed down but not blocked. For production, use the
@@ -198,8 +221,9 @@ Costs are estimates: tokens used times list price.
 - HubSpot doesn't enforce unique company domains, and search can lag. Two new leads from the same
   company at the same moment can create two companies.
 - If the last step fails after the note is saved, sending the lead again adds a second note.
-- Only a contact's most recent lead is remembered as done. Sending an older one again adds a note,
-  but no second deal.
+- After 30 days only a contact's most recent lead is remembered as done. Sending an older one again
+  then adds a note and a reply draft.
+- Replies by Claude have not been measured yet. `evaluate` writes four of them to read.
 - Webhooks are checked and logged. Nothing acts on them yet.
 - `/leads` answers after all HubSpot calls finish. For production, put a queue in front, and
   add a data retention policy.

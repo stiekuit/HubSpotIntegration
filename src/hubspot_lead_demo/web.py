@@ -19,10 +19,11 @@ from starlette.concurrency import run_in_threadpool
 from . import pages
 from .config import Settings
 from .evaluate import claude_run, load, score_leads
+from .handover import ApprovalError, approve
 from .hubspot import HubSpotClient, HubSpotError
 from .models import Lead, SyncResult
 from .pipeline import LeadPipeline
-from .reactivation import ApprovalError, Reactivator, approve
+from .reactivation import Reactivator
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -142,12 +143,13 @@ def create_router(
     @router.get("/score")
     def score_form(_: User, example: int = 0) -> HTMLResponse:
         chosen = pages.EXAMPLES[example if 0 <= example < len(pages.EXAMPLES) else 0]
-        return score_page(dict(zip(("email", "job_title", "message"), chosen[1:], strict=True)))
+        return score_page(dict(zip(pages.FIELDS, chosen[1:], strict=True)))
 
     @router.post("/score")
     def score(_: User, fields: Form) -> HTMLResponse:
         try:
-            lead = Lead(email=fields.get("email", ""), job_title=fields.get("job_title", ""),
+            lead = Lead(email=fields.get("email", ""), first_name=fields.get("first_name", ""),
+                        job_title=fields.get("job_title", ""),
                         message=fields.get("message", "").replace("\r\n", "\n"))
         except ValidationError:
             return score_page(fields, problem="Check the email address, and write a message.")
@@ -173,8 +175,8 @@ def create_router(
                             can_reset=simulated,
                             left_alone=store.last_search() if done in SEARCHED else None)
         return show("/drafts", "Review the drafts",
-                    "These accounts have been quiet for 180 days or more. Approving saves a task "
-                    "in HubSpot. It never sends the email.", body)
+                    "Replies to new enquiries, and messages to accounts that went quiet. Approving "
+                    "saves a task in HubSpot. It never sends the email.", body)
 
     @router.post("/find")
     def find(_: User, fields: Form) -> RedirectResponse:
@@ -188,7 +190,7 @@ def create_router(
             return back(problem="hubspot")
         if any(s.queued for s in report.suggestions):
             return back(done="more" if report.not_shown else "found")
-        if store.drafts(waiting=True, limit=1):
+        if any(d["kind"] == "reconnect" for d in store.drafts(waiting=True)):
             return back(done="waiting")
         return back(done="explained" if report.skipped else "none")
 
@@ -201,12 +203,17 @@ def create_router(
     @router.post("/drafts/{draft_id}")
     async def decide(draft_id: str, who: User, fields: Form) -> RedirectResponse:
         action = fields.get("action")
-        if action == "reject":
-            done = await run_in_threadpool(store.reject, draft_id, who)
-            return back(done="rejected") if done else back(problem="handled")
-        if action == "delete":
-            done = await run_in_threadpool(store.delete, draft_id)
-            return back(done="deleted") if done else back(problem="handled")
+        if action in ("reject", "delete"):
+            draft = await run_in_threadpool(store.draft, draft_id)
+            reply = "-reply" if draft and draft["kind"] == "reply" else ""
+            if action == "reject":
+                reason = fields.get("reason", "")
+                done = await run_in_threadpool(
+                    store.reject, draft_id, who, reason if reason in pages.REASONS else "")
+                code = "rejected"
+            else:
+                done, code = await run_in_threadpool(store.delete, draft_id), "deleted"
+            return back(done=code + reply) if done else back(problem="handled")
         subject = " ".join(fields.get("subject", "").split())[:200]
         # Browsers send line ends as CRLF.
         message = fields.get("message", "").replace("\r\n", "\n")[:5000]
@@ -219,7 +226,10 @@ def create_router(
             raise HTTPException(400, "unknown action")
         try:
             await run_in_threadpool(lambda: approve(hubspot, store, draft_id, who=who,
-                                                    subject=subject, message=message))
+                                                    subject=subject, message=message,
+                                                    # Each copy of the hosted demo has its own
+                                                    # simulated HubSpot, which a restart empties.
+                                                    recheck=not simulated))
         except ApprovalError as error:
             return back(problem=error.code)
         return back(done="approved")
@@ -233,6 +243,7 @@ def create_router(
                                 store.failures(since), store.latest_runs(),
                                 store.spent_since(today),
                                 settings.daily_budget_usd, MONITOR_DAYS,
+                                store.reject_reasons(since),
                                 store.daily(since), now.date())
         return show("/monitoring", "Every run, and what it cost",
                     "See what ran, who did the work, and how the demo recovered when something "
@@ -257,6 +268,8 @@ NOTICES = {
     "saved": "Your changes are saved. The draft is still waiting, and nothing went to HubSpot.",
     "deleted": "Deleted. Find quiet accounts can draft for this account again.",
     "rejected": "Rejected. This account is left alone for 180 days.",
+    "rejected-reply": "Rejected. Nobody has answered this enquiry yet.",
+    "deleted-reply": "Deleted. The enquiry is still in HubSpot, and nobody has answered it yet.",
     "hubspot": "HubSpot did not answer properly. Nothing is lost, and it is safe to try again.",
     "refused": "HubSpot refused these details, so trying them again will not help. Check that the "
                "email address is real, or ends in .example.com for a test.",

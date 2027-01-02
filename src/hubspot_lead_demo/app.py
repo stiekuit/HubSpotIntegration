@@ -20,6 +20,7 @@ from .models import Lead, SyncResult
 from .pipeline import LeadPipeline
 from .qualifier import Qualifier
 from .reactivation import Reactivator, add_samples
+from .replies import Replier
 from .store import Store
 from .web import create_router
 
@@ -131,6 +132,8 @@ def build_pipeline(
     sleep: Callable[[float], None] = time.sleep, budget: Budget | None = None,
     store: Store | None = None,
 ) -> LeadPipeline:
-    return LeadPipeline(hubspot, Qualifier(claude_client(use_ai), settings.model, budget),
+    claude = claude_client(use_ai)
+    replier = Replier(claude, settings.model, store, budget) if store else None
+    return LeadPipeline(hubspot, Qualifier(claude, settings.model, budget), replier=replier,
                         pipeline=settings.pipeline, deal_stage=settings.deal_stage, sleep=sleep,
                         store=store)

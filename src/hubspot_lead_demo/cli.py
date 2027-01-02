@@ -52,6 +52,10 @@ def show(lead: Lead, result: SyncResult) -> None:
         print(f"  deal     {result.deal_id} {'created' if result.deal_created else 'kept'}")
     else:
         print("  deal     none: cold lead")
+    if result.kept_score:
+        print(f"  note     the contact keeps its higher score of {result.kept_score}")
+    if result.reply_drafted:
+        print("  reply    drafted; approve it under Review drafts on the web page")
 
 
 def demo(settings: Settings, use_ai: bool) -> None:
@@ -124,7 +128,7 @@ def simulated_reactivate(settings: Settings, use_ai: bool, args: argparse.Namesp
 
 def run_evaluation(settings: Settings, use_ai: bool, output: Path | None) -> None:
     if use_ai:
-        print("Asking Claude about 24 leads and 4 accounts. This uses API credit.\n")
+        print("Asking Claude about 24 leads, 4 accounts and 4 replies. This uses API credit.\n")
     text = []
     for result in evaluate(claude_client(use_ai), settings.model):
         text += [result.name, *(f"  {line}" for line in "\n".join(result.lines).split("\n"))]
