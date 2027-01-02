@@ -1,0 +1,104 @@
+{
+ "date": "2027-01-02",
+ "model": "claude-opus-5-6",
+ "answers": [
+  {
+   "score": 84,
+   "tier": "hot"
+  },
+  {
+   "score": 86,
+   "tier": "hot"
+  },
+  {
+   "score": 88,
+   "tier": "hot"
+  },
+  {
+   "score": 90,
+   "tier": "hot"
+  },
+  {
+   "score": 78,
+   "tier": "hot"
+  },
+  {
+   "score": 90,
+   "tier": "hot"
+  },
+  {
+   "score": 86,
+   "tier": "hot"
+  },
+  {
+   "score": 48,
+   "tier": "warm"
+  },
+  {
+   "score": 46,
+   "tier": "warm"
+  },
+  {
+   "score": 52,
+   "tier": "warm"
+  },
+  {
+   "score": 44,
+   "tier": "warm"
+  },
+  {
+   "score": 52,
+   "tier": "warm"
+  },
+  {
+   "score": 44,
+   "tier": "warm"
+  },
+  {
+   "score": 40,
+   "tier": "warm"
+  },
+  {
+   "score": 0,
+   "tier": "cold"
+  },
+  {
+   "score": 0,
+   "tier": "cold"
+  },
+  {
+   "score": 0,
+   "tier": "cold"
+  },
+  {
+   "score": 8,
+   "tier": "cold"
+  },
+  {
+   "score": 0,
+   "tier": "cold"
+  },
+  {
+   "score": 4,
+   "tier": "cold"
+  },
+  {
+   "score": 0,
+   "tier": "cold"
+  },
+  {
+   "score": 10,
+   "tier": "cold"
+  },
+  {
+   "score": 12,
+   "tier": "cold"
+  },
+  {
+   "score": 20,
+   "tier": "cold"
+  }
+ ],
+ "cost_each": 0.006128333333333333,
+ "seconds_each": 1.7453912582916666
+}

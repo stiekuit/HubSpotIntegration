@@ -117,19 +117,25 @@ It never sends an email. A salesperson checks the draft and decides.
 ## Does Claude beat the rules?
 
 `hubspot-lead-demo evaluate` runs 24 enquiries, 16 case study searches and 4 quiet accounts, and
-prints quality, cost and time. The **Compare results** page shows each enquiry. Results so far:
+prints quality, cost and time. The **Compare results** page shows each enquiry. Results from one run
+on 2 January 2027 with Claude Opus 5.6:
 
 | Measure | Rules | Claude |
 |---|---|---|
-| Right tier (24 enquiries) | 8 | not measured yet |
-| Right decision on creating a deal | 10 | not measured yet |
-| Hot leads scored cold (of 7) | 4 | not measured yet |
+| Right tier (24 enquiries) | 8 | 24 |
+| Right decision on creating a deal | 10 | 24 |
+| Hot leads scored cold (of 7) | 4 | 0 |
 | Right case study first (16 searches) | 11 | uses the same search |
 | Right case study in the top three | 12 | uses the same search |
+| Drafts that passed the checks (4 accounts) | not measured | 4 |
+| Right case study in the draft, or rightly none | not measured | 4 |
+| Cost and time per enquiry | none | about $0.006 and 1.7 seconds |
+| Cost and time per draft | none | about $0.027 and 5.8 seconds |
 
 The enquiries and their expected answers were written for this demo, not taken from real sales
 data. They show whether a change helps or hurts, not how accurate the scores would be in a real
-business. Costs are estimates: tokens used times list price.
+business. A full score on 24 written cases is not proof of full accuracy, and another run can differ.
+Costs are estimates: tokens used times list price.
 
 ## Running it
 
@@ -170,10 +176,12 @@ business. Costs are estimates: tokens used times list price.
 - Reasons come only from deals, notes and case studies. It doesn't look for outside news.
 - `reactivate` checks up to 200 companies a run, and ranking ignores differences in currency.
 - A task has an assignee only if the company has an owner in HubSpot.
-- Scoring by rules and template drafts were tested in a HubSpot test account. Claude has not been
-  run live yet: its scoring, the agent and its error handling have only run against scripted
-  answers in the tests. The pages have only run against the simulated HubSpot.
-- Hosting is prepared, but not tried on a real host. The Docker image has not been built yet.
+- Scoring by rules and template drafts were tested in a HubSpot test account. Claude has run live
+  only on made-up enquiries and accounts, with the simulated HubSpot. What happens when Claude
+  fails has only been tested with scripted answers, and the pages have only run against the
+  simulated HubSpot.
+- The demo runs online with the simulated HubSpot. It has not run online against a real account, and
+  the Docker image has not been built yet.
 - The daily limit is checked before each job, so one job can go over it by its own cost. Runs at
   the same moment can add to that.
 - All users share one password, and wrong attempts are slowed down but not blocked. For production, use the

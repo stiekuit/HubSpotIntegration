@@ -223,6 +223,14 @@ def test_daily_limit_switches_to_templates(hubspot, store):
     assert "daily limit" in store.failures(NOW - timedelta(days=1))[0]["error"]
 
 
+def test_every_run_is_counted_once_by_who_did_it(store):
+    store.record("x", "1", "claude", Usage())
+    store.record("x", "2", "rules", Usage())
+    store.record("x", "3", "rules", Usage(error="HTTP 500"))
+    (row,) = store.run_summary(NOW - timedelta(days=1))
+    assert (row["runs"], row["by_claude"], row["failed"], row["claude_off"]) == (3, 1, 1, 1)
+
+
 def test_run_log_holds_no_personal_data(store, tmp_path):
     Qualifier(None, "m", Budget(store, 1)).qualify(DEMO_LEADS[0])
     with store._connect() as run:
@@ -415,7 +423,7 @@ def test_unedited_approval_counts_as_is(web):
     web.post(f"/drafts/{draft}", data={
         "token": t, "action": "approve", "subject": subject,
         "message": message.replace("\n", "\r\n")})
-    row = re.search(r"<td>a template</td><td>(\d)</td><td>(\d)</td>",
+    row = re.search(r"<td[^>]*>a template</td><td[^>]*>(\d)</td><td[^>]*>(\d)</td>",
                     web.get("/monitoring").text)
     assert row.groups() == ("1", "0")
 
